@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lineage_record.v1.schema.json",
+  "title": "LineageRecord v1 (B2, ready for B1 review)",
+  "description": "One record per candidate, appended to evolve/state/lineage.jsonl after every decision, whether the candidate was accepted, rejected, crashed or never evaluated. Field names follow the Team B README lineage contract. Extras added by B2: schema_version, policy_hash, score, score_split, evaluation_status. Accept/reject decisions belong to B2; B1 provides measurements only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_id",
+    "parent_id",
+    "artifact_hash",
+    "policy_hash",
+    "diff_ref",
+    "score_report_refs",
+    "score",
+    "score_split",
+    "evaluation_status",
+    "accepted",
+    "decision_reason",
+    "created_at",
+    "learning_tokens"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Format version (integer, matching B1's ScoreReport schema_version)."
+    },
+    "candidate_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Candidate id, e.g. 'candidate-001'. Matches the folder under evolve/artifacts/ and bundle.json."
+    },
+    "parent_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "candidate_id this candidate was edited from. null only for the baseline."
+    },
+    "artifact_hash": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      ],
+      "description": "Directory hash in the agreed format (same value as B1's candidate_hash). null only when evaluation_status is 'not_evaluated' and no candidate directory was created."
+    },
+    "policy_hash": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      ],
+      "description": "Hash of the policy text only (CRLF normalized). Used to detect duplicates, because the directory hash differs for every candidate (bundle.json holds candidate_id and parent_id). null only when no policy text exists."
+    },
+    "diff_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Path or id of the stored patch from the parent. null for the baseline."
+    },
+    "score_report_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Pointers to B1's run output, e.g. 'bench/runs/<run_id>/reports/'. A pointer, not a copy. Empty for crashed or not_evaluated records."
+    },
+    "score": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Train-split pass rate over all task-runs (errors and timeouts count as failures), computed from outcomes. null when evaluation_status is not 'completed'."
+    },
+    "score_split": {
+      "const": "train",
+      "description": "Only train-split scores belong in the lineage, because the variation agent reads it. Held-out results are stored elsewhere."
+    },
+    "evaluation_status": {
+      "enum": [
+        "completed",
+        "crashed",
+        "not_evaluated"
+      ],
+      "description": "completed: judged on merit. crashed: the evaluation itself failed (too many infrastructure failures or an incomplete run). not_evaluated: rejected before any run (scope violation, invalid patch, duplicate)."
+    },
+    "accepted": {
+      "type": "boolean",
+      "description": "true only if the candidate passed the acceptance gate and became the new parent."
+    },
+    "decision_reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reason code, e.g. 'baseline', 'accepted_improved', 'rejected_regression: task_07', 'rejected_tie', 'rejected_insufficient_gain', 'crashed_infrastructure', 'rejected_scope_violation', 'rejected_invalid_patch', 'rejected_duplicate'."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the record was written (UTC, ISO 8601)."
+    },
+    "learning_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tokens the variation agent spent producing this candidate. 0 for the baseline. Task tokens are not counted here."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "evaluation_status": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "evaluation_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "score": {
+            "type": "number"
+          },
+          "score_report_refs": {
+            "minItems": 1
+          },
+          "artifact_hash": {
+            "type": "string"
+          },
+          "policy_hash": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evaluation_status": {
+            "const": "crashed"
+          }
+        },
+        "required": [
+          "evaluation_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "accepted": {
+            "const": false
+          },
+          "score": {
+            "type": "null"
+          },
+          "artifact_hash": {
+            "type": "string"
+          },
+          "policy_hash": {
+            "type": "string"
+          },
+          "score_report_refs": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evaluation_status": {
+            "const": "not_evaluated"
+          }
+        },
+        "required": [
+          "evaluation_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "accepted": {
+            "const": false
+          },
+          "score": {
+            "type": "null"
+          },
+          "score_report_refs": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "candidate_id": {
+            "const": "candidate-000"
+          }
+        },
+        "required": [
+          "candidate_id"
+        ]
+      },
+      "then": {
+        "properties": {
+          "parent_id": {
+            "type": "null"
+          },
+          "diff_ref": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}
