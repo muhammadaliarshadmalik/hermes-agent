@@ -1,0 +1,133 @@
+"""Text-only variation agent; model calls have no tool or filesystem interface."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Protocol
+
+from evolve.ledger import TokenLedger
+from evolve.proposal import Proposal, ProposalRules, parse_proposal
+from evolve.results import EvaluationResult
+
+
+class HeldoutLeak(ValueError):
+    """Raised when non-train evaluation data is supplied to the variation agent."""
+
+
+@dataclass(frozen=True)
+class ModelResponse:
+    text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+class ModelClient(Protocol):
+    """Minimal text-completion contract. It exposes no tools, shell, or file operations."""
+
+    def complete(self, system: str, user: str) -> ModelResponse: ...
+
+
+@dataclass(frozen=True)
+class HistoryItem:
+    candidate_id: str
+    description: str
+    decision_reason: str
+    score: float | None
+    accepted: bool
+
+
+@dataclass(frozen=True)
+class ProposalOutcome:
+    proposal: Proposal | None
+    error: str | None = None
+
+
+def build_feedback(result: EvaluationResult) -> str:
+    """Summarize only train runs; passing tasks are omitted unless not all repeats passed."""
+    if result.split != "train":
+        raise HeldoutLeak("variation feedback must come from the train split")
+    if result.partial:
+        raise ValueError("partial task-subset runs cannot be used as variation feedback")
+    by_task: dict[str, list] = result.runs_by_task()
+    lines = []
+    for task_id, runs in sorted(by_task.items()):
+        passes = sum(run.passed for run in runs)
+        if passes == len(runs):
+            continue
+        lines.append(f"{task_id}: passed {passes}/{len(runs)} repeats")
+        reasons = []
+        for run in runs:
+            if run.passed:
+                continue
+            label = run.outcome
+            reason = (run.failure_reason or "no failure reason")[:300]
+            item = f"{label}: {reason}"
+            if item not in reasons:
+                reasons.append(item)
+            if len(reasons) == 2:
+                break
+        lines.extend(f"  - {reason}" for reason in reasons)
+    return "\n".join(lines) if lines else "All observed train tasks passed in every repeat."
+
+
+class VariationAgent:
+    """Ask a text-only ModelClient for one full replacement policy and its description."""
+
+    def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger) -> None:
+        self.client = client
+        self.rules = rules
+        self.ledger = ledger
+
+    def _prompt(
+        self,
+        candidate_id: str,
+        current_policy: str,
+        result: EvaluationResult,
+        history: list[HistoryItem],
+    ) -> tuple[str, str]:
+        feedback = build_feedback(result)
+        attempts = history[-5:]
+        history_text = "\n".join(
+            f"{item.candidate_id}: {item.description} -> {item.decision_reason}; "
+            f"score={item.score if item.score is not None else 'not evaluated'}"
+            for item in attempts
+        ) or "No earlier attempts."
+        forbidden = sorted(set(self.rules.forbidden_terms) | set(self.rules.task_ids))
+        system = (
+            "You propose one bounded improvement to an instruction policy. You have no tools, "
+            "shell, or file access. Use only the supplied TRAIN feedback and attempt history. "
+            "Return exactly one JSON object with string keys policy and description; policy "
+            "must be the complete replacement text. Do not mention held-out data, benchmark "
+            "internals, or forbidden terms/task identifiers."
+        )
+        user = (
+            f"Candidate id: {candidate_id}\n\nCurrent complete policy:\n{current_policy}\n"
+            f"\nTRAIN failure feedback only:\n{feedback}\n\nLast attempts:\n{history_text}\n"
+            f"\nLimits: at most {self.rules.max_policy_bytes} UTF-8 bytes; at most "
+            f"{self.rules.max_changed_lines} added/removed lines; description "
+            f"{self.rules.min_description_chars}-{self.rules.max_description_chars} chars.\n"
+            f"Forbidden strings: {json.dumps(forbidden, ensure_ascii=False)}"
+        )
+        return system, user
+
+    def propose(
+        self,
+        candidate_id: str,
+        current_policy: str,
+        result: EvaluationResult,
+        history: list[HistoryItem],
+    ) -> ProposalOutcome:
+        system, user = self._prompt(candidate_id, current_policy, result, history)
+        last_error = None
+        for attempt in range(2):
+            response = self.client.complete(system, user)
+            if not isinstance(response, ModelResponse):
+                raise TypeError("ModelClient.complete must return ModelResponse")
+            self.ledger.add(candidate_id, "proposal", response.prompt_tokens, response.completion_tokens)
+            try:
+                return ProposalOutcome(parse_proposal(response.text))
+            except ValueError as error:
+                last_error = str(error)
+                if attempt == 0:
+                    user += f"\n\nYour previous response was invalid: {last_error}. Retry with exactly the required JSON."
+        return ProposalOutcome(None, last_error)

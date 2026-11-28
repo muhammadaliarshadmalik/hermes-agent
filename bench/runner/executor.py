@@ -30,6 +30,37 @@ from bench.trajectories.capture import TrajectoryWriter, trajectory_ref
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_CFG = REPO_ROOT / "bench" / "config" / "baseline.json"
 MAX_POLICY_BYTES = 64 * 1024
+TEXT_HASH_SUFFIXES = frozenset({".yaml", ".yml", ".md", ".txt", ".json"})
+
+
+def hash_directory(root: Path | str) -> str:
+    """Return B2-compatible sha256 over sorted relative paths and file contents."""
+    base = Path(root)
+    if not base.is_dir():
+        raise ValueError(f"not a directory: {base}")
+
+    files = []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                raise ValueError(f"symlinks are not allowed in an artifact: {path}")
+        files.extend(Path(dirpath) / name for name in filenames)
+    files.sort(key=lambda path: path.relative_to(base).as_posix())
+    if not files:
+        raise ValueError(f"artifact has no files: {base}")
+
+    digest = hashlib.sha256()
+    for path in files:
+        relative = path.relative_to(base).as_posix().encode("utf-8")
+        data = path.read_bytes()
+        if path.suffix.lower() in TEXT_HASH_SUFFIXES:
+            data = data.replace(b"\r\n", b"\n")
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return "sha256:" + digest.hexdigest()
 
 
 class BundleError(ValueError):
