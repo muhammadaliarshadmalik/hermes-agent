@@ -1,4 +1,4 @@
-{
+ {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "lineage_record.v1.schema.json",
   "title": "LineageRecord v1 (B2, ready for B1 review)",
