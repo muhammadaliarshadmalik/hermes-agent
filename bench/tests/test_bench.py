@@ -27,7 +27,7 @@ def _cli(*args, env_extra=None):
     env = {k: v for k, v in os.environ.items() if k != HELDOUT_ENV}
     env.update(env_extra or {})
     return subprocess.run([sys.executable, "-m", "bench", *args], cwd=str(ROOT), env=env,
-                          capture_output=True, text=True, timeout=300)
+                          capture_output=True, text=True, timeout=300, check=False)
 
 
 def test_bundle_policy_only_and_skills_dir_ignored(tmp_path):
@@ -155,10 +155,15 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
     class FakeAgent:
         def __init__(self, **kw):
             seen["HERMES_HOME"] = os.environ.get("HERMES_HOME")
+            seen["policy"] = kw["ephemeral_system_prompt"]
+            seen["cwd"] = Path.cwd()
             self.session_total_tokens = 11
 
         def run_conversation(self, prompt):
             return {"messages": [], "completed": True, "api_calls": 2, "final_response": "ok"}
+
+        def close(self):
+            pass
 
     monkeypatch.setattr("run_agent.AIAgent", FakeAgent, raising=False)
     monkeypatch.delenv("HERMES_HOME", raising=False)
@@ -171,8 +176,46 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
     finally:
         traj.close()
     assert usage["tokens"] == 11 and usage["steps"] == 2
+    assert seen["policy"] == bundle.policy_text
+    assert seen["cwd"] == tmp_path
     assert seen["HERMES_HOME"] and "benchhome_" in seen["HERMES_HOME"]
     assert "HERMES_HOME" not in os.environ
+
+
+def test_live_agent_resolves_credentials_before_isolating_home(monkeypatch, tmp_path):
+    from bench.runner.executor import Bundle, _live_agent
+    from bench.tasks.catalog import get_task
+    from bench.trajectories.capture import TrajectoryWriter
+
+    seen = {}
+
+    def resolve(**kwargs):
+        seen["resolve_home"] = os.environ.get("HERMES_HOME")
+        return {"base_url": "https://example.test/v1", "api_key": "test-token", "api_mode": "codex_responses"}
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            seen["agent_home"] = os.environ.get("HERMES_HOME")
+            seen["kwargs"] = kwargs
+            self.session_total_tokens = 1
+
+        def run_conversation(self, prompt):
+            return {"messages": [], "completed": True, "api_calls": 1, "final_response": "ok"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "user-home"))
+    task = get_task("train-001-fix-off-by-one")
+    bundle = Bundle("candidate-000", None, "policy text", "hash", tmp_path)
+    with TrajectoryWriter(tmp_path / "trajectory.jsonl") as trajectory:
+        _live_agent(task, bundle, tmp_path, "gpt-6-luna", "openai-codex", 5, 2, trajectory)
+    assert seen["resolve_home"] == str(tmp_path / "user-home")
+    assert seen["agent_home"] != seen["resolve_home"]
+    assert seen["kwargs"]["api_key"] == "test-token"
+    assert seen["kwargs"]["ephemeral_system_prompt"] == "policy text"
 
 
 def test_task_id_runs_only_that_task(tmp_path):
@@ -294,6 +337,9 @@ def test_live_agent_passes_temperature_via_request_overrides(monkeypatch, tmp_pa
 
         def run_conversation(self, prompt):
             return {"messages": [], "completed": True, "api_calls": 1, "final_response": "ok"}
+
+        def close(self):
+            pass
 
     monkeypatch.setattr("run_agent.AIAgent", FakeAgent, raising=False)
     task = get_task("train-001-fix-off-by-one")

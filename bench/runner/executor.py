@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,7 +54,7 @@ class Bundle:
     path: Path
 
 
-def load_baseline_config() -> Dict[str, Any]:
+def load_baseline_config() -> dict[str, Any]:
     with open(BASELINE_CFG, encoding="utf-8") as f:
         return json.load(f)
 
@@ -117,11 +117,11 @@ def hash_directory(path: Path | str) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def make_run_id(candidate_id: str, split: str) -> str:
-    return f"{candidate_id}-{split}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
+    return f"{candidate_id}-{split}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}"
 
 
 def _ref(out_dir: Path, run_id: str, name: str) -> str:
@@ -133,7 +133,7 @@ def _ref(out_dir: Path, run_id: str, name: str) -> str:
         return trajectory_ref(run_id, name)
 
 
-def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWriter) -> Dict[str, int]:
+def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWriter) -> dict[str, int]:
     h = int(hashlib.sha256(f"{seed}:{task.task_id}:{repeat}".encode()).hexdigest(), 16)
     solves = h % 4 != 0  # ~75% solve rate, deterministic
     if solves:
@@ -144,15 +144,25 @@ def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWr
 
 def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Optional[str],
                 timeout: float, max_steps: int, traj: TrajectoryWriter,
-                temperature: Optional[float] = None) -> Dict[str, int]:
+                temperature: Optional[float] = None) -> dict[str, int]:
     from run_agent import AIAgent  # lazy: mock mode and tests never import Hermes
+
+    # Resolve the user's selected route before entering the per-task home. OAuth
+    # credentials live in that profile; only task state belongs in the isolated home.
+    runtime = None
+    if provider:
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        runtime = resolve_runtime_provider(requested=provider, target_model=model)
 
     # Isolated HERMES_HOME per task: never reads or writes the user's ~/.hermes.
     prev_home = os.environ.get("HERMES_HOME")
+    prev_cwd = Path.cwd()
     isolated_home = tempfile.mkdtemp(prefix="benchhome_")
     os.environ["HERMES_HOME"] = isolated_home
+    os.chdir(ws)
+    agent = None
     try:
-        kwargs: Dict[str, Any] = dict(
+        kwargs: dict[str, Any] = dict(
             model=model, max_iterations=max_steps, run_budget_seconds=timeout,
             quiet_mode=True, save_trajectories=False,
             ephemeral_system_prompt=bundle.policy_text,
@@ -161,6 +171,8 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
         )
         if provider:
             kwargs["provider"] = provider
+        if runtime:
+            kwargs.update({key: runtime[key] for key in ("base_url", "api_key", "api_mode") if runtime.get(key)})
         if temperature is not None:
             kwargs["request_overrides"] = {"temperature": temperature}
         agent = AIAgent(**kwargs)
@@ -174,17 +186,22 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
         steps = result.get("api_calls") or getattr(agent, "session_api_calls", 0) or 0
         return {"tokens": int(tokens), "steps": int(steps)}
     finally:
-        if prev_home is None:
-            os.environ.pop("HERMES_HOME", None)
-        else:
-            os.environ["HERMES_HOME"] = prev_home
-        shutil.rmtree(isolated_home, ignore_errors=True)
+        try:
+            if agent is not None:
+                agent.close()
+        finally:
+            os.chdir(prev_cwd)
+            if prev_home is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = prev_home
+            shutil.rmtree(isolated_home, ignore_errors=True)
 
 
 def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: Optional[int],
              seed: int, timeout: float, max_steps: int, model: Optional[str],
              provider: Optional[str], mock: bool,
-             temperature: Optional[float] = None) -> Dict[str, Any]:
+             temperature: Optional[float] = None) -> dict[str, Any]:
     name = task.task_id if repeat is None else f"{task.task_id}__r{repeat}"
     traj_path = out_dir / "trajectories" / f"{name}.jsonl"
     outcome, reason, usage = "failed", None, {"tokens": 0, "steps": 0}
@@ -228,8 +245,8 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
 def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
               out: Optional[Path | str], timeout: float, max_steps: int,
               model: Optional[str], provider: Optional[str], mock: bool,
-              task_ids: Optional[List[str]] = None,
-              temperature: Optional[float] = None) -> Dict[str, Any]:
+              task_ids: Optional[list[str]] = None,
+              temperature: Optional[float] = None) -> dict[str, Any]:
     """Run every task of `split` (or only `task_ids`) `repeat` times.
 
     Raises PermissionError for sealed heldout, UnknownTaskError for ids not in the split.
@@ -248,7 +265,7 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
     out_dir = Path(out) if out else REPO_ROOT / "bench" / "runs" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     started = _utc_now()
-    per_repeat: List[List[Dict[str, Any]]] = []
+    per_repeat: list[list[dict[str, Any]]] = []
     for r in range(1, repeat + 1):
         rep = None if repeat == 1 else r
         per_repeat.append([

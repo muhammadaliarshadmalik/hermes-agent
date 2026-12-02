@@ -32,9 +32,9 @@ def _nonempty_str(v: Any) -> bool:
     return isinstance(v, str) and v.strip() != ""
 
 
-def validate_score_report(r: Dict[str, Any]) -> None:
+def validate_score_report(r: dict[str, Any]) -> None:
     """Raise ValueError listing every violation; return None if valid."""
-    errs: List[str] = []
+    errs: list[str] = []
     if not isinstance(r, dict):
         raise ValueError("ScoreReport must be a dict")
     extra = set(r) - set(FIELDS)
@@ -100,7 +100,7 @@ def build_score_report(
     trajectory_ref: str,
     failure_reason: Optional[str] = None,
     score: Optional[float] = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build and validate one ScoreReport. passed is derived from outcome."""
     passed = outcome == "passed"
     if passed and failure_reason is not None:
@@ -124,7 +124,7 @@ def build_score_report(
     return report
 
 
-def write_score_report(report: Dict[str, Any], path: Path | str) -> Path:
+def write_score_report(report: dict[str, Any], path: Path | str) -> Path:
     """Validate then write one report as JSON (UTF-8, LF)."""
     validate_score_report(report)
     p = Path(path)
@@ -135,14 +135,14 @@ def write_score_report(report: Dict[str, Any], path: Path | str) -> Path:
     return p
 
 
-def load_score_report(path: Path | str) -> Dict[str, Any]:
+def load_score_report(path: Path | str) -> dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
         r = json.load(f)
     validate_score_report(r)
     return r
 
 
-def _mean_std(vals: List[float]) -> Dict[str, float]:
+def _mean_std(vals: list[float]) -> dict[str, float]:
     if not vals:
         return {"mean": 0.0, "std": 0.0}
     return {
@@ -151,7 +151,7 @@ def _mean_std(vals: List[float]) -> Dict[str, float]:
     }
 
 
-def aggregate(repeats: Iterable[List[Dict[str, Any]]]) -> Dict[str, Any]:
+def aggregate(repeats: Iterable[list[dict[str, Any]]]) -> dict[str, Any]:
     """Aggregate ScoreReports. Input: one list of reports per repeat.
 
     suite: mean/std across repeats of the per-repeat pass rate (and tokens/steps/time totals).
@@ -166,7 +166,7 @@ def aggregate(repeats: Iterable[List[Dict[str, Any]]]) -> Dict[str, Any]:
     totals = {
         k: [sum(r[k] for r in rs) for rs in runs] for k in ("tokens", "steps", "time_seconds")
     }
-    by_task: Dict[str, List[Dict[str, Any]]] = {}
+    by_task: dict[str, list[dict[str, Any]]] = {}
     for rs in runs:
         for r in rs:
             by_task.setdefault(r["task_id"], []).append(r)

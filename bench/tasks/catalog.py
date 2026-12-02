@@ -19,8 +19,8 @@ class Task:
     split: str
     prompt: str
     check: str                                   # validator source (see validators.py)
-    files: Dict[str, str] = field(default_factory=dict)      # seed files
-    reference: Dict[str, str] = field(default_factory=dict)  # known-good solution (self-tests only)
+    files: dict[str, str] = field(default_factory=dict)      # seed files
+    reference: dict[str, str] = field(default_factory=dict)  # known-good solution (self-tests only)
     setup: Optional[Callable[[Path], None]] = None
 
 
@@ -54,7 +54,7 @@ def _seed_users_db(ws: Path) -> None:
     con.close()
 
 
-TRAIN: List[Task] = [
+TRAIN: list[Task] = [
     Task(
         "train-001-fix-off-by-one", "train",
         "File sumrange.py has two bugs. sum_range(a, b) must return the sum of integers from a to b INCLUSIVE "
@@ -427,12 +427,12 @@ def heldout_allowed() -> bool:
     return os.environ.get(HELDOUT_ENV) == "1"
 
 
-def _manifest_ids(split: str) -> List[str]:
+def _manifest_ids(split: str) -> list[str]:
     with open(_CONFIG_DIR / f"{split}_manifest.json", encoding="utf-8") as f:
         return list(json.load(f)["task_ids"])
 
 
-def _all_for_split(split: str) -> Dict[str, Task]:
+def _all_for_split(split: str) -> dict[str, Task]:
     if split == "train":
         return {t.task_id: t for t in TRAIN}
     if split == "heldout":
@@ -443,7 +443,7 @@ def _all_for_split(split: str) -> Dict[str, Task]:
     raise ValueError(f"unknown split: {split!r}")
 
 
-def list_tasks_for_split(split: str) -> List[Task]:
+def list_tasks_for_split(split: str) -> list[Task]:
     """Tasks in manifest order. Raises PermissionError for heldout unless the env gate is set.
     Raises ValueError if the catalog and the manifest disagree."""
     by_id = _all_for_split(split)

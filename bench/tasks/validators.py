@@ -51,7 +51,8 @@ def run_check(workspace: Path | str, check_src: str,
         script.write_text(PRELUDE + "\n" + check_src + "\nprint('CHECK_OK')\n", encoding="utf-8")
         try:
             p = subprocess.run([sys.executable, str(script)], cwd=str(ws), env=env,
-                               capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
+                               capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace",
+                               check=False)
         except subprocess.TimeoutExpired:
             return CheckResult(False, f"validator timed out after {timeout:.0f}s")
     out_lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
