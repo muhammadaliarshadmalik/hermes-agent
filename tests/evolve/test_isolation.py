@@ -29,8 +29,21 @@ def test_runner_uses_clean_env_and_never_shell(monkeypatch, tmp_path):
     run_runner(["python", "-m", "bench", "run"], cwd=tmp_path,
                env={"HERMES_BENCH_ALLOW_HELDOUT": "1", "PATH": "safe"})
     assert seen["shell"] is False
+    assert seen["check"] is False
     assert "HERMES_BENCH_ALLOW_HELDOUT" not in seen["env"]
     assert seen["env"]["PATH"] == "safe"
+
+
+def test_runner_preserves_explicit_check_argument(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    run_runner(["python", "-m", "bench", "run"], cwd=tmp_path, check=True)
+    assert seen["check"] is True
 
 
 def test_runner_rejects_shell_execution(tmp_path):

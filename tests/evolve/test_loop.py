@@ -592,19 +592,29 @@ def test_evaluator_runs_without_heldout_environment_gate(tmp_path, artifacts, mo
     import os
 
     monkeypatch.setenv("HERMES_BENCH_ALLOW_HELDOUT", "1")
-    seen = []
+    evaluator_seen = []
+    client_seen = []
 
     class EnvCheckingEvaluator(MockEvaluator):
         def evaluate(self, candidate_dir, split):
-            seen.append((split, os.environ.get("HERMES_BENCH_ALLOW_HELDOUT")))
+            evaluator_seen.append((split, os.environ.get("HERMES_BENCH_ALLOW_HELDOUT")))
             return super().evaluate(candidate_dir, split)
 
-    scripts = {"candidate-000": set(TASKS[:4])}
+    scripts = {"candidate-000": set(TASKS[:4]), "candidate-001": set(TASKS[:5])}
     evaluator = EnvCheckingEvaluator(fixture(scripts), repeats=3)
-    loop, _, _, _, _ = build(
-        tmp_path, artifacts, scripts, [],
-        config=LoopConfig(max_generations=0), evaluator=evaluator,
+    loop, _, _, _, client = build(
+        tmp_path, artifacts, scripts, [reply(BASE_POLICY + "- One improvement.\n")],
+        config=LoopConfig(max_generations=1), evaluator=evaluator,
     )
+
+    original_complete = client.complete
+
+    def check_model_environment(system, user):
+        client_seen.append(os.environ.get("HERMES_BENCH_ALLOW_HELDOUT"))
+        return original_complete(system, user)
+
+    client.complete = check_model_environment
     loop.run()
-    assert seen == [("train", None)]
+    assert evaluator_seen == [("train", None), ("train", None)]
+    assert client_seen == [None]
     assert os.environ["HERMES_BENCH_ALLOW_HELDOUT"] == "1"

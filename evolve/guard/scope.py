@@ -75,7 +75,7 @@ def _content_bytes(content: str | bytes) -> bytes:
 def check_paths(
     paths: Iterable[str],
     policy_file: str,
-    rules: ScopeRules = ScopeRules(),  # noqa: B008 - frozen dataclass, safe as a default
+    rules: ScopeRules = ScopeRules(),
 ) -> list[ScopeViolation]:
     """Check that every path is the policy file and nothing else."""
     violations = []
@@ -102,7 +102,7 @@ def check_paths(
 def check_changes(
     changes: Mapping[str, str | bytes | None],
     policy_file: str,
-    rules: ScopeRules = ScopeRules(),  # noqa: B008 - frozen dataclass, safe as a default
+    rules: ScopeRules = ScopeRules(),
 ) -> list[ScopeViolation]:
     """Check a proposed change set: relative path -> new content (None means delete)."""
     violations = check_paths(changes, policy_file, rules)
@@ -148,7 +148,7 @@ def _load_bundle(data: bytes) -> dict | None:
 def check_child_changes(
     parent_dir: str | Path,
     child_dir: str | Path,
-    rules: ScopeRules = ScopeRules(),  # noqa: B008 - frozen dataclass, safe as a default
+    rules: ScopeRules = ScopeRules(),
 ) -> list[ScopeViolation]:
     """Compare a finished child candidate with its parent and report anything out of scope.
 

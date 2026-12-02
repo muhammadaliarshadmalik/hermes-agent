@@ -123,7 +123,7 @@ def _crashed(parent: EvaluationResult, candidate: EvaluationResult, reason: str)
 def decide(
     parent: EvaluationResult,
     candidate: EvaluationResult,
-    params: AcceptanceParams = AcceptanceParams(),  # noqa: B008 - frozen dataclass default
+    params: AcceptanceParams = AcceptanceParams(),
 ) -> Decision:
     """Decide whether the candidate replaces the parent."""
     if parent.split != "train" or candidate.split != "train":

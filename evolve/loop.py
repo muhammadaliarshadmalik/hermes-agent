@@ -197,7 +197,8 @@ class EvolutionLoop:
     def _generation(self, state: _State, child_id: str) -> None:
         rules = self.config.proposal_rules
         window = state.history[-self.config.history_window :]
-        outcome = self.agent.propose(child_id, state.parent_policy, state.parent_result, window)
+        with sanitized_runner_environment():
+            outcome = self.agent.propose(child_id, state.parent_policy, state.parent_result, window)
 
         if outcome.proposal is None:
             self._reject_early(

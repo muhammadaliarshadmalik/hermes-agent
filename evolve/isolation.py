@@ -46,6 +46,7 @@ def run_runner(
         raise ValueError("command must be a non-empty sequence of argument strings")
     if kwargs.pop("shell", False):
         raise ValueError("shell execution is prohibited for the evolution runner")
+    check = kwargs.pop("check", False)
     return subprocess.run(
-        list(command), cwd=Path(cwd), env=clean_runner_env(env), shell=False, **kwargs
+        list(command), cwd=Path(cwd), env=clean_runner_env(env), shell=False, check=check, **kwargs
     )

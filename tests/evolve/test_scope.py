@@ -1,16 +1,43 @@
-from pathlib import Path
-import pytest
-from evolve.guard.scope import ScopeViolation, validate_modification
+"""Focused tests for the policy-only scope change contract."""
 
-def test_accepts_policy_yaml(tmp_path):
- assert validate_modification(tmp_path,'policy.yaml','rules: []').name=='policy.yaml'
-@pytest.mark.parametrize('name',['../escape.yaml','C:/outside.yaml','policy.txt'])
-def test_rejects_bad_path_or_extension(tmp_path,name):
- with pytest.raises(ScopeViolation): validate_modification(tmp_path,name,'x')
-def test_rejects_large_file(tmp_path):
- with pytest.raises(ScopeViolation,match='maximum'): validate_modification(tmp_path,'policy.yaml','12345',max_bytes=4)
-def test_rejects_symlink(tmp_path):
- outside=tmp_path/'outside'; outside.write_text('x'); link=tmp_path/'link';
- try: link.symlink_to(outside)
- except OSError: pytest.skip('symlink privilege unavailable')
- with pytest.raises(ScopeViolation,match='symlink'): validate_modification(tmp_path,'link/policy.yaml','x')
+import pytest
+
+from evolve.guard.scope import ScopeError, ScopeRules, check_changes, check_paths, raise_if_violations
+
+
+def test_accepts_a_valid_policy_markdown_modification():
+    assert check_changes({"policy.md": "- Add one clear instruction.\n"}, "policy.md") == []
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_code"),
+    [
+        ("../policy.md", "unsafe_path"),
+        ("C:/outside.md", "unsafe_path"),
+        ("nested/policy.md", "nested_path"),
+        ("bundle.json", "protected_file"),
+    ],
+)
+def test_rejects_invalid_policy_modification_paths(path, expected_code):
+    violations = check_paths([path], "policy.md")
+    assert [violation.code for violation in violations] == [expected_code]
+    with pytest.raises(ScopeError):
+        raise_if_violations(violations)
+
+
+def test_rejects_a_policy_file_with_the_wrong_extension():
+    violations = check_paths(["policy.yaml"], "policy.yaml")
+    assert [violation.code for violation in violations] == ["extension"]
+
+
+def test_rejects_policy_that_exceeds_the_configured_byte_limit():
+    rules = ScopeRules(max_bytes=4)
+    violations = check_changes({"policy.md": "12345"}, "policy.md", rules)
+    assert [violation.code for violation in violations] == ["too_large"]
+    with pytest.raises(ScopeError, match="limit 4"):
+        raise_if_violations(violations)
+
+
+def test_rejects_deleting_the_policy_file():
+    violations = check_changes({"policy.md": None}, "policy.md")
+    assert [violation.code for violation in violations] == ["deletion"]

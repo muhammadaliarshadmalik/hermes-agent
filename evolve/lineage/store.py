@@ -106,7 +106,7 @@ def _check_timestamp(value: Any) -> None:
     if not isinstance(value, str):
         raise LineageError("created_at must be an ISO 8601 date-time string")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as error:
         raise LineageError("created_at must be an ISO 8601 date-time string") from error
     if parsed.tzinfo is None:

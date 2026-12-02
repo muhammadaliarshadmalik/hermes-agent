@@ -1,7 +1,7 @@
 """Build schema-shaped lineage records from evaluation and decision results."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from evolve.lineage.store import validate_record
@@ -9,7 +9,7 @@ from evolve.results import EvaluationResult
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _base(
