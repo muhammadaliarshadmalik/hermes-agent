@@ -51,7 +51,7 @@ def test_train_run_never_loads_heldout_module(tmp_path):
             "'--task-id','train-008-semver-sorter','--out',sys.argv[2]]); "
             "print(rc, 'bench.tasks.heldout' in sys.modules)")
     p = subprocess.run([sys.executable, "-c", code, str(_bundle(tmp_path / "c")), str(tmp_path / "o")],
-                       cwd=str(ROOT), env=_env(), capture_output=True, text=True, timeout=120)
+                       cwd=str(ROOT), env=_env(), capture_output=True, text=True, timeout=120, check=False)
     assert p.returncode == 0, p.stderr
     assert p.stdout.split()[-2:] == ["0", "False"], p.stdout
 
@@ -61,7 +61,7 @@ def test_blocked_heldout_attempt_does_not_load_heldout_module():
             "from bench.tasks.catalog import list_tasks_for_split\n"
             "try:\n    list_tasks_for_split('heldout')\nexcept PermissionError:\n    print('blocked')\n"
             "print('bench.tasks.heldout' in sys.modules)\n")
-    p = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=_env(), capture_output=True, text=True, timeout=60)
+    p = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=_env(), capture_output=True, text=True, timeout=60, check=False)
     assert p.returncode == 0, p.stderr
     assert p.stdout.split() == ["blocked", "False"], p.stdout
 

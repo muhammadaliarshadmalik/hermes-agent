@@ -28,7 +28,7 @@ class SummaryError(ValueError):
     pass
 
 
-def _stem_to_task_repeat(stem: str) -> Tuple[str, int]:
+def _stem_to_task_repeat(stem: str) -> tuple[str, int]:
     m = _REPEAT.match(stem)
     return (m.group(1), int(m.group(2))) if m else (stem, 1)
 
@@ -49,11 +49,11 @@ def _final_response_excerpt(run_dir: Path, stem: str) -> Optional[str]:
     return last[:EXCERPT_CHARS] if isinstance(last, str) else None
 
 
-def _mean(vals: List[float]) -> float:
+def _mean(vals: list[float]) -> float:
     return statistics.fmean(vals) if vals else 0.0
 
 
-def summarize_run(run_dir: Path | str) -> Dict[str, Any]:
+def summarize_run(run_dir: Path | str) -> dict[str, Any]:
     run = Path(run_dir)
     sp = run / "summary.json"
     if not sp.is_file():
@@ -62,7 +62,7 @@ def summarize_run(run_dir: Path | str) -> Dict[str, Any]:
     if summary.get("split") != "train":
         raise PermissionError("failure summaries are train-only; refusing a non-train run")
 
-    per_task: Dict[str, List[Tuple[int, str, Dict[str, Any]]]] = {}
+    per_task: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
     for rp in sorted((run / "reports").glob("*.json")):
         r = json.loads(rp.read_text(encoding="utf-8"))
         validate_score_report(r)
@@ -75,14 +75,14 @@ def summarize_run(run_dir: Path | str) -> Dict[str, Any]:
     if not per_task:
         raise SummaryError("no reports found: no evidence")
 
-    tasks: Dict[str, Any] = {}
-    by_repeat: Dict[int, List[bool]] = {}
+    tasks: dict[str, Any] = {}
+    by_repeat: dict[int, list[bool]] = {}
     for task_id in sorted(per_task):
         rows = sorted(per_task[task_id], key=lambda x: x[0])
         reports = [r for _, _, r in rows]
-        outcomes: Dict[str, int] = {}
-        reasons: Dict[str, int] = {}
-        failed: List[Dict[str, Any]] = []
+        outcomes: dict[str, int] = {}
+        reasons: dict[str, int] = {}
+        failed: list[dict[str, Any]] = []
         for repeat, stem, r in rows:
             outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
             by_repeat.setdefault(repeat, []).append(r["passed"])

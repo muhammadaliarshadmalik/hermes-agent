@@ -22,7 +22,7 @@ def _bundle(d: Path):
 def _run(*args, env_extra=None):
     env = {k: v for k, v in os.environ.items() if k != HELDOUT_ENV}
     env.update(env_extra or {})
-    return subprocess.run([sys.executable, *args], cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
+    return subprocess.run([sys.executable, *args], cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300, check=False)
 
 
 def _fake_run(tmp_path, split="train"):

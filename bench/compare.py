@@ -29,7 +29,7 @@ class CompareError(ValueError):
     pass
 
 
-def _load(run_dir: Path | str) -> Dict[str, Any]:
+def _load(run_dir: Path | str) -> dict[str, Any]:
     p = Path(run_dir) / "summary.json"
     if not p.is_file():
         raise CompareError(f"{p}: summary.json missing: no evidence")
@@ -40,7 +40,7 @@ def _load(run_dir: Path | str) -> Dict[str, Any]:
     return s
 
 
-def _suite(s: Dict[str, Any]) -> Dict[str, Any]:
+def _suite(s: dict[str, Any]) -> dict[str, Any]:
     rates = s["aggregate"]["suite"]["pass_rate_per_repeat"]
     return {
         "repeats": len(rates),
@@ -60,7 +60,7 @@ def _suite(s: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def compare_runs(base_dir, cand_dir, *, allow_partial: bool = False,
-                 allow_config_mismatch: bool = False) -> Dict[str, Any]:
+                 allow_config_mismatch: bool = False) -> dict[str, Any]:
     b, c = _load(base_dir), _load(cand_dir)
     if b["split"] != c["split"]:
         raise CompareError(f"splits differ: {b['split']!r} vs {c['split']!r}")
@@ -68,7 +68,7 @@ def compare_runs(base_dir, cand_dir, *, allow_partial: bool = False,
         raise PermissionError(f"held-out comparison is sealed; set {HELDOUT_ENV}=1 (final evaluation only)")
     if (b.get("partial") or c.get("partial")) and not allow_partial:
         raise CompareError("a run is partial (--task-id subset): not valid for decisions; use --allow-partial for sanity only")
-    warnings: List[str] = []
+    warnings: list[str] = []
     for k in MUST_MATCH:
         if b.get(k) != c.get(k):
             msg = f"{k} differs: {b.get(k)!r} vs {c.get(k)!r}"
@@ -81,7 +81,7 @@ def compare_runs(base_dir, cand_dir, *, allow_partial: bool = False,
         warnings.append("same candidate_hash on both sides: this compares a candidate with itself (noise estimate)")
 
     bt, ct = b["aggregate"]["per_task"], c["aggregate"]["per_task"]
-    tasks: Dict[str, Any] = {}
+    tasks: dict[str, Any] = {}
     for tid in sorted(set(bt) & set(ct)):
         bp, cp = bt[tid]["pass_rate"], ct[tid]["pass_rate"]
         tasks[tid] = {

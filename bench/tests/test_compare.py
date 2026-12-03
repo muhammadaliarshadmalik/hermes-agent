@@ -91,14 +91,14 @@ def test_cli_on_two_mock_runs(tmp_path):
         out = tmp_path / name
         p = subprocess.run([sys.executable, "-m", "bench", "run", "--candidate", str(bundle(tmp_path / ("c" + name))),
                             "--split", "train", "--repeat", "3", "--mock", "--seed", seed, "--out", str(out)],
-                           cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
+                           cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300, check=False)
         assert p.returncode == 0, p.stderr
         outs.append(out)
     q = subprocess.run([sys.executable, "-m", "bench.compare", str(outs[0]), str(outs[1])], cwd=str(ROOT), env=env,
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60, check=False)
     assert q.returncode == 0, q.stderr
     r = json.loads((outs[1] / "comparison.json").read_text(encoding="utf-8"))
     assert len(r["tasks"]) == 12 and r["split"] == "train"
     bad = subprocess.run([sys.executable, "-m", "bench.compare", str(outs[0]), str(tmp_path / "nope")], cwd=str(ROOT),
-                         env=env, capture_output=True, text=True, timeout=60)
+                         env=env, capture_output=True, text=True, timeout=60, check=False)
     assert bad.returncode == 2 and "no evidence" in bad.stderr
