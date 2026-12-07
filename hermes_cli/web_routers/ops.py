@@ -516,14 +516,20 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 @router.get("/api/memory")
 async def get_memory_status(profile: Optional[str] = None):
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
+        from tools.memory_tool import load_on_disk_store
+
         cfg = load_config()
         mem = cfg.get("memory")
         active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
         mem_dir = get_hermes_home() / "memories"
+        store = load_on_disk_store()
         files = {}  # sizes so the UI can show what a reset would erase
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
-            files[key] = path.stat().st_size if path.exists() else 0
+            if store.uses_markdown:
+                files[key] = path.stat().st_size if path.exists() else 0
+            else:
+                files[key] = len("\n".join(store._entries_for(key)).encode("utf-8"))
         return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
 
     return await config_scoped_to_thread(profile, _run)
@@ -558,11 +564,22 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
     profile = destructive_profile(profile, "POST /api/memory/reset")
 
     def _run():
+        from tools.memory_tool import load_on_disk_store
+
         mem_dir = get_hermes_home() / "memories"
+        store = load_on_disk_store()
         deleted = []
         for fname, key in _MEMORY_FILES:
+            if target not in {"all", key}:
+                continue
+            if not store.uses_markdown:
+                result = store._mutate(key, lambda _entries, _limit: ([], "Memory cleared."))
+                if not result.get("success"):
+                    raise HTTPException(status_code=500, detail=result["error"])
+                deleted.append(fname)
+                continue
             path = mem_dir / fname
-            if target in {"all", key} and path.exists():
+            if path.exists():
                 try:
                     path.unlink()
                     deleted.append(fname)

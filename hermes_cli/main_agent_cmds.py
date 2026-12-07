@@ -21,6 +21,9 @@ def _cmd_memory_off():
 
 def _cmd_memory_reset(args):
     from hermes_constants import get_hermes_home, display_hermes_home
+    from tools.memory_tool import load_on_disk_store
+
+    store = load_on_disk_store()
     mem_dir = get_hermes_home() / "memories"
     target = getattr(args, "target", "all")
     files_to_reset = []
@@ -29,14 +32,22 @@ def _cmd_memory_reset(args):
     if target in {"all", "user"}:
         files_to_reset.append(("USER.md", "user profile"))
 
-    existing = [(f, desc) for f, desc in files_to_reset if (mem_dir / f).exists()]
+    targets = {"MEMORY.md": "memory", "USER.md": "user"}
+    sizes = {
+        name: (mem_dir / name).stat().st_size if store.uses_markdown
+        else len("\n".join(store._entries_for(targets[name])).encode("utf-8"))
+        for name, _ in files_to_reset
+        if not store.uses_markdown or (mem_dir / name).is_file()
+    }
+    existing = [(name, desc) for name, desc in files_to_reset
+                if name in sizes and (store.uses_markdown or sizes[name])]
     if not existing:
         print(f"\n  Nothing to reset — no memory files found in {display_hermes_home()}/memories/\n")
         return
 
     print("\n  This will permanently erase the following memory files:")
     for f, desc in existing:
-        size = (mem_dir / f).stat().st_size
+        size = sizes[f]
         print(f"    ◆ {f} ({desc}) — {size:,} bytes")
 
     if not getattr(args, "yes", False):
@@ -50,7 +61,12 @@ def _cmd_memory_reset(args):
             return
 
     for f, desc in existing:
-        (mem_dir / f).unlink()
+        if store.uses_markdown:
+            (mem_dir / f).unlink()
+        else:
+            result = store._mutate(targets[f], lambda _entries, _limit: ([], "Memory cleared."))
+            if not result.get("success"):
+                raise RuntimeError(result["error"])
         print(f"  ✓ Deleted {f} ({desc})")
 
     print("\n  Memory reset complete. New sessions will start with a blank slate.")

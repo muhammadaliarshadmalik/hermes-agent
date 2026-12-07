@@ -435,6 +435,10 @@ def emit_session_deleted(db, deleted_ids, *, reason, primary=None, sessions_dir=
         )
 
         home = os.path.dirname(os.path.abspath(os.fspath(db.db_path)))
+        if reason != "archive":
+            from agent.review_jobs import purge_review_jobs
+
+            purge_review_jobs(home, ids)
         profile = profile_name_for_home(home)
         payload: dict = {"session_id": primary if primary in ids else ids[0], "reason": reason, "profile": profile}
         if len(ids) > 1:

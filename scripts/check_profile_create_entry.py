@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_TOP = {"tests", "tests-js", "website", "apps", "ui-tui", "web", "native", "nix"}
 SKIP_ANY = {"tests", "node_modules", "__pycache__", "venv"}
+BENCHMARK_OUTPUT = {ROOT / "bench" / "runs", ROOT / "evolve" / "state"}
 sys.path.append(str(ROOT))
 from hermes_agent.compat.paths import current_path
 
@@ -55,6 +56,7 @@ def main(argv: list[str]) -> int:
             for dirpath, dirnames, filenames in os.walk(t):
                 top = Path(dirpath) == ROOT
                 dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_ANY
+                               and Path(dirpath) / d not in BENCHMARK_OUTPUT
                                and not (top and d in SKIP_TOP)]
                 files.extend(Path(dirpath) / f for f in filenames if f.endswith(".py"))
         elif t.suffix == ".py" and t.exists():

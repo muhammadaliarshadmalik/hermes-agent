@@ -9,7 +9,9 @@ lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -144,17 +146,33 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
-    result = _call_tool(
-        "tools.memory_tool", "memory_tool", args,
-        (
-            ("action", "action"), ("target", "target"), ("content", "content"),
-            ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
-        ),
-        store=agent._memory_store,
-    )
+    store = agent._memory_store
+    native = getattr(store, "uses_markdown", True) is False
+    write_context = nullcontext()
+    if native:
+        metadata = agent._build_memory_write_metadata(task_id=ctx.effective_task_id, tool_call_id=ctx.tool_call_id)
+        if scheduled := getattr(agent, "_scheduled_review_job", None):
+            jobs, job_id, owner = scheduled
+            if not jobs.owned(job_id, owner):
+                raise RuntimeError("Background review lease expired")
+            operation = {**args, "target": args.get("target", "memory")}
+            payload = json.dumps([job_id, operation], ensure_ascii=False, sort_keys=True)
+            metadata.update(review_job_id=job_id, review_operation_id=hashlib.sha256(payload.encode()).hexdigest())
+        write_context = store.write_context(metadata)
+    with write_context:
+        result = _call_tool(
+            "tools.memory_tool", "memory_tool", args,
+            (
+                ("action", "action"), ("target", "target"), ("content", "content"),
+                ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
+            ),
+            store=store,
+        )
+    if native and isinstance(result, str) and "Rust memory persistence failed:" in result:
+        agent._scheduled_review_failure = ConnectionError("Native memory persistence failed")
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
-    if agent._memory_manager:
+    if agent._memory_manager and not native:
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,

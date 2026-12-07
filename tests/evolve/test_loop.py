@@ -26,7 +26,7 @@ from evolve.loop import EvolutionLoop, LoopConfig, LoopError
 from evolve.proposal import ProposalRules
 from evolve.results import EvaluationResult, TaskRun
 from evolve.variation import VariationAgent
-from evolve.versioning import hash_directory, is_sealed, unseal_snapshot
+from evolve.versioning import hash_directory, is_sealed, restore_snapshot, unseal_snapshot
 
 TASKS = [f"task_{i:02d}" for i in range(1, 9)]
 BASE_POLICY = "- Read the task.\n- Make minimal changes.\n- Run the tests.\n"
@@ -170,6 +170,51 @@ def test_the_next_prompt_uses_the_accepted_policy_and_the_history(tmp_path, arti
     second_prompt = client.calls[1][1]
     assert "- Rule A." in second_prompt
     assert "candidate-001: add rule A -> accepted_improved" in second_prompt
+
+
+def test_restore_previous_accepted_parent_with_consistent_lineage(tmp_path, artifacts):
+    scripts = {
+        "candidate-000": set(TASKS[:4]),
+        "candidate-001": set(TASKS[:5]),
+        "candidate-002": set(TASKS[:6]),
+    }
+    first_policy = BASE_POLICY + "- Rule A.\n"
+    replies = [reply(first_policy, "add rule A"), reply(first_policy + "- Rule B.\n")]
+    lineage_path = tmp_path / "state" / "lineage.jsonl"
+    loop, _, _, _, client = build(
+        tmp_path, artifacts, scripts, replies, sink=LineageStore(lineage_path),
+    )
+    summary = loop.run()
+    original_bytes = lineage_path.read_bytes()
+    lineage = LineageStore(lineage_path)
+    active = lineage.current_parent()
+    assert summary.current_parent_id == active["candidate_id"] == "candidate-002"
+    assert active["parent_id"] == "candidate-001"
+    previous = lineage.get(active["parent_id"])
+    assert previous["accepted"] and previous["parent_id"] == "candidate-000"
+    assert first_policy in client.calls[1][1]
+    assert "candidate-001: add rule A -> accepted_improved" in client.calls[1][1]
+
+    rollback_path = tmp_path / "rollback" / "lineage.jsonl"
+    rollback = LineageStore(rollback_path)
+    # Fork the accepted history at the rollback target and keep the live history intact.
+    for record in lineage.records():
+        rollback.append(record)
+        if record["candidate_id"] == previous["candidate_id"]:
+            break
+    target = rollback.current_parent()
+    assert target == previous
+    restored = restore_snapshot(
+        artifacts / target["candidate_id"],
+        rollback_path.parent / target["candidate_id"],
+        target["artifact_hash"],
+    )
+    assert validate_candidate(restored)["parent_id"] == target["parent_id"]
+    assert hash_directory(restored) == target["artifact_hash"]
+    assert policy_text_hash(policy_text(restored)) == target["policy_hash"]
+    assert LineageStore(rollback_path).current_parent() == previous
+    assert lineage_path.read_bytes() == original_bytes
+    assert hash_directory(artifacts / active["candidate_id"]) == active["artifact_hash"]
 
 
 def test_held_out_is_never_requested(tmp_path, artifacts):
@@ -600,11 +645,16 @@ def test_evaluator_runs_without_heldout_environment_gate(tmp_path, artifacts, mo
             evaluator_seen.append((split, os.environ.get("HERMES_BENCH_ALLOW_HELDOUT")))
             return super().evaluate(candidate_dir, split)
 
-    scripts = {"candidate-000": set(TASKS[:4]), "candidate-001": set(TASKS[:5])}
+    scripts = {
+        "candidate-000": set(TASKS[:4]),
+        "candidate-001": set(TASKS[:5]),
+        "candidate-002": set(TASKS[:6]),
+    }
     evaluator = EnvCheckingEvaluator(fixture(scripts), repeats=3)
+    first_policy = BASE_POLICY + "- One improvement.\n"
     loop, _, _, _, client = build(
-        tmp_path, artifacts, scripts, [reply(BASE_POLICY + "- One improvement.\n")],
-        config=LoopConfig(max_generations=1), evaluator=evaluator,
+        tmp_path, artifacts, scripts, [reply(first_policy), reply(first_policy + "- Another improvement.\n")],
+        config=LoopConfig(max_generations=2), evaluator=evaluator,
     )
 
     original_complete = client.complete
@@ -614,7 +664,10 @@ def test_evaluator_runs_without_heldout_environment_gate(tmp_path, artifacts, mo
         return original_complete(system, user)
 
     client.complete = check_model_environment
-    loop.run()
-    assert evaluator_seen == [("train", None), ("train", None)]
-    assert client_seen == [None]
+    summary = loop.run()
+    assert summary.current_parent_id == "candidate-002"
+    assert summary.records[-1]["parent_id"] == "candidate-001"
+    assert evaluator_seen == [("train", None)] * 3
+    assert client_seen == [None, None]
+    assert all("task_99" not in prompt for _, prompt in client.calls)
     assert os.environ["HERMES_BENCH_ALLOW_HELDOUT"] == "1"

@@ -442,6 +442,10 @@ class _ProviderCollector:
         self._context = None
         self._hook_source = None
 
+    @property
+    def is_active_provider(self) -> bool:
+        return self._register_skills
+
     def collect(self, register, *, source=None):
         """Run ``register`` with this collector; hooks it registers form the fallback group that
         general discovery of the same source replaces (see ``PluginLedgerMixin``)."""
@@ -516,9 +520,11 @@ class _ProviderCollector:
     def __getattr__(self, attr: str):
         """Delegate any other ``register_*`` call to a real ``PluginContext`` (a
         hand-maintained stub drifted: unknown calls raised and cost the provider).
-        Non-``register_*`` attributes raise normally so a typo still fails loudly."""
-        if not attr.startswith("register_"):
+        Providers can also use the host's public services."""
+        if attr.startswith("_"):
             raise AttributeError(attr)
+        if not attr.startswith("register_"):
+            return getattr(self._plugin_context(), attr)
 
         def _forward(*args, **kwargs):
             try:

@@ -59,6 +59,7 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    isolated_text_steps: Optional[int] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -230,6 +231,10 @@ _REQUEST_REJECTIONS: tuple[tuple[Callable[[Any], bool], str], ...] = (
      "working_directory is not supported because Hermes delegates use isolated task environments."),
     (lambda r: bool(r.blocked_tools),
      "Per-tool blocking is not supported; use allowed_toolsets. Hermes always blocks unsafe child tools."),
+    (lambda r: r.isolated_text_steps is not None and (
+        type(r.isolated_text_steps) is not int or not 1 <= r.isolated_text_steps <= 100
+        or r.role != "leaf" or bool(r.allowed_toolsets)
+    ), "isolated_text_steps requires a tool-free leaf and an iteration limit between 1 and 100."),
 )
 
 
@@ -302,8 +307,10 @@ class SubagentLifecycleService:
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
-            model=request.model or creds["model"], max_iterations=DEFAULT_MAX_ITERATIONS,
-            task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
+            model=request.model or creds["model"], max_iterations=request.isolated_text_steps or DEFAULT_MAX_ITERATIONS,
+            task_count=1, parent_agent=parent, role=request.role,
+            **({"isolated_text": True} if request.isolated_text_steps is not None else {}),
+            **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
         if not subagent_id:
@@ -319,7 +326,7 @@ class SubagentLifecycleService:
             _REGISTRY.records[subagent_id] = record
             if request.correlation_id:
                 _REGISTRY.correlations[correlation_key] = subagent_id
-        record.future = _EXECUTOR.submit(self._run, record, request.goal, parent)
+        record.future = _EXECUTOR.submit(contextvars.copy_context().run, self._run, record, request.goal, parent)
         return handle
 
     def status(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentStatus:
@@ -418,8 +425,9 @@ class SubagentLifecycleService:
                 record.state = SubagentState.RUNNING
             record.started_at = record.updated_at = time.time()
         try:
-            from tools.delegate_tool import _run_child_lifecycle
-            raw = _run_child_lifecycle(0, goal, record.agent, parent)
+            from tools.delegate_tool import _run_child_lifecycle, _run_single_child
+            run = _run_single_child if getattr(record.agent, "_persist_disabled", False) is True else _run_child_lifecycle
+            raw = run(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
             status = str(raw.get("status", "error"))

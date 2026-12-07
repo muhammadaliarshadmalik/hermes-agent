@@ -149,6 +149,27 @@ def _bundle_bytes(bundle: dict[str, Any]) -> bytes:
     return (json.dumps(ordered, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def create_seed_candidate(root: Path, body: str, *, filename: str = "procedure.md",
+                          max_bytes: int = DEFAULT_MAX_POLICY_BYTES) -> Path:
+    """Import external guidance as an independent candidate-zero snapshot."""
+    _check_policy_file_name(filename)
+    text = normalize_policy_text(body)
+    if "\x00" in text or len(text.encode("utf-8")) > max_bytes:
+        raise CandidateError("invalid seed text")
+    seed = root / "candidate-000"
+    seed.mkdir(parents=True)
+    try:
+        bundle = {"candidate_id": seed.name, "parent_id": None,
+                  "description": "Externally supplied guidance", "policy_file": filename}
+        (seed / BUNDLE_FILE).write_bytes(_bundle_bytes(bundle))
+        (seed / filename).write_bytes(text.encode("utf-8"))
+        validate_candidate(seed, max_bytes)
+    except Exception:
+        shutil.rmtree(seed)
+        raise
+    return seed
+
+
 def create_child_candidate(
     artifacts_dir: str | Path,
     parent_id: str,

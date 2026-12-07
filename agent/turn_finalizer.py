@@ -908,6 +908,10 @@ def finalize_turn(
     # Memory provider on_session_end()/shutdown_all() are NOT called here:
     # run_conversation() runs once per message; CLI/gateway own session-end cleanup.
     if not getattr(agent, "_persist_disabled", False):
+        first_message = max(
+            (index for index, message in enumerate(messages) if message.get("role") == "user"),
+            default=len(messages),
+        )
         _invoke_hook_safely(
             "on_session_end", logger,
             session_id=agent.session_id,
@@ -919,6 +923,11 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            provider=agent.provider,
+            task_instructions=original_user_message,
+            final_response=final_response,
+            api_call_count=api_call_count,
+            turn_messages=messages[first_message:],
         )
 
     agent._turn_preflight_display_snapshot = None

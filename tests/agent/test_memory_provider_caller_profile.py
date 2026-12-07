@@ -150,7 +150,7 @@ def _assert_generic_refusal(result, caplog, *homes):
     assert _REFUSAL_CODE not in error and not any(str(home) in error for home in homes), result
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
     assert _REFUSAL_CODE in logged, logged
-    assert all(str(home) in logged for home in homes), logged
+    assert all(repr(str(home)).casefold() in logged.casefold() for home in homes), logged
 
 
 @pytest.fixture
@@ -327,7 +327,8 @@ def test_lifecycle_hooks_from_another_profiles_scope_are_refused(homes, caplog):
             hook(alpha)
     assert _InstanceScopedProvider.events == []
     assert _refused_hooks(caplog) == set(_HOOKS)
-    assert all(str(beta_home) in r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
+    assert all(repr(str(beta_home)) in r.getMessage()
+               for r in caplog.records if r.name == "agent.memory_caller_scope")
 
 
 def test_multiplexed_lifecycle_hooks_without_a_caller_scope_are_refused(homes, multiplexed, monkeypatch, caplog):
@@ -442,7 +443,7 @@ def test_one_provider_instance_is_never_served_to_a_second_profile(homes, multip
         assert json.loads(alpha.handle_tool_call(_HOOK_TOOL, {})) == {"ok": True}
     assert [e[1] for e in _InstanceScopedProvider.events] == [str(alpha_home)]
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
-    assert "memory_provider_instance_shared" in logged and str(beta_home) in logged, logged
+    assert "memory_provider_instance_shared" in logged and repr(str(beta_home)) in logged, logged
 
 
 def test_agent_whose_provider_instance_is_refused_is_told_and_runs_without_it(homes, multiplexed, monkeypatch, caplog):
@@ -460,7 +461,9 @@ def test_agent_whose_provider_instance_is_refused_is_told_and_runs_without_it(ho
         "session_id": "s-beta", "platform": platform, "hermes_home": str(beta_home)})
     agent = StartupAgent("api_server")
     with _Scope(beta_home), caplog.at_level(logging.DEBUG):
-        agent_init._init_memory(agent, {"memory": {"provider": "instancescoped"}}, False, "api_server")
+        from agent.agent_init_memory_provider import _init_memory
+
+        _init_memory(agent, {"memory": {"provider": "instancescoped"}}, False, "api_server")
     assert agent._memory_manager is None
     assert not any("activated" in r.getMessage() for r in caplog.records)
     notices = []
@@ -536,7 +539,7 @@ def test_multiplexing_off_second_profile_cannot_rebind_a_live_instance(homes, ca
         assert json.loads(alpha.handle_tool_call(_HOOK_TOOL, {})) == {"ok": True}
     assert [e[1] for e in _InstanceScopedProvider.events] == [str(alpha_home)]
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
-    assert "memory_provider_instance_shared" in logged and str(beta_home) in logged, logged
+    assert "memory_provider_instance_shared" in logged and repr(str(beta_home)) in logged, logged
 
 
 def test_multiplexing_off_rebind_refusal_leaves_the_first_agents_store_intact(homes):
@@ -600,7 +603,7 @@ def test_multiplexing_off_nonweakref_shared_provider_keeps_first_home(homes, cap
         assert json.loads(first.handle_tool_call(_HOOK_TOOL, {})) == {
             "store_home": str(alpha_home), "caller_home": str(alpha_home)}
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
-    assert "memory_provider_instance_shared" in logged and str(beta_home) in logged, logged
+    assert "memory_provider_instance_shared" in logged and repr(str(beta_home)) in logged, logged
 
     # The claim is held by alpha's live managers, not by the provider: once they are gone, beta may bind it.
     import gc

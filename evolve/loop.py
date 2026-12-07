@@ -73,6 +73,8 @@ class LoopConfig:
     acceptance: AcceptanceParams = field(default_factory=AcceptanceParams)
     proposal_rules: ProposalRules = field(default_factory=ProposalRules)
     seal_baseline: bool = False  # sealing makes files read-only, which can annoy git on Windows
+    stop_at_ceiling: bool = False
+    abort_on_infrastructure: bool = False
 
 
 @dataclass
@@ -80,6 +82,7 @@ class LoopSummary:
     records: list[dict[str, Any]]
     stop_reason: str
     current_parent_id: str
+    finalist_result: EvaluationResult
 
 
 @dataclass
@@ -105,6 +108,9 @@ class EvolutionLoop:
         ledger: TokenLedger | None = None,
         config: LoopConfig | None = None,
         clock: Callable[[], str] = utc_now,
+        *,
+        initial_history: tuple[HistoryItem, ...] = (),
+        body_validator: Callable[[str], None] | None = None,
     ) -> None:
         self.artifacts_dir = Path(artifacts_dir)
         self.state_dir = Path(state_dir)
@@ -114,6 +120,8 @@ class EvolutionLoop:
         self.ledger = ledger if ledger is not None else agent.ledger
         self.config = config or LoopConfig()
         self.clock = clock
+        self.initial_history = initial_history
+        self.body_validator = body_validator
         self.scope = ScopeRules(max_bytes=self.config.proposal_rules.max_policy_bytes)
         self._records: list[dict[str, Any]] = []
 
@@ -159,6 +167,8 @@ class EvolutionLoop:
         return f"diffs/{child_id}.patch"
 
     def _stop_reason(self, state: _State) -> str | None:
+        if self.config.stop_at_ceiling and state.parent_result.total_passes == state.parent_result.n_runs:
+            return "development_ceiling"
         limit = self.config.max_consecutive_rejections
         if limit is not None and state.consecutive_rejections >= limit:
             return "max_consecutive_rejections"
@@ -218,6 +228,14 @@ class EvolutionLoop:
             )
             return
 
+        if self.body_validator is not None:
+            try:
+                self.body_validator(text)
+            except ValueError as error:
+                self._reject_early(state, child_id, str(error), "rejected_scope_violation",
+                                   policy_hash=text_hash)
+                return
+
         diff_ref = self._write_diff(child_id, make_unified_diff(state.parent_policy, text))
         child_dir = create_child_candidate(
             self.artifacts_dir, state.parent_id, text, proposal.description, child_id,
@@ -234,6 +252,9 @@ class EvolutionLoop:
 
         artifact_hash = seal_snapshot(child_dir)
         result = self._evaluate(child_dir)
+        if self.config.abort_on_infrastructure and result.infra_runs:
+            result = EvaluationResult(result.runs, split=result.split, complete=False,
+                                      source=result.source, partial=result.partial)
         decision = decide(state.parent_result, result, self.config.acceptance)
         self._emit(
             evaluated_record(
@@ -241,6 +262,8 @@ class EvolutionLoop:
                 self.ledger.learning_tokens(child_id), self.clock(),
             )
         )
+        if self.config.abort_on_infrastructure and not result.complete:
+            raise LoopError("candidate evaluation was inconclusive")
         state.history.append(
             HistoryItem(
                 child_id, proposal.description, decision.decision_reason,
@@ -255,11 +278,14 @@ class EvolutionLoop:
 
     # --- the loop --------------------------------------------------------------
 
-    def run(self, baseline_id: str = "candidate-000") -> LoopSummary:
+    def run(self, baseline_id: str = "candidate-000", *, baseline_result: EvaluationResult | None = None) -> LoopSummary:
         baseline_dir = self.artifacts_dir / baseline_id
         validate_candidate(baseline_dir, self.config.proposal_rules.max_policy_bytes)
-        baseline_result = self._evaluate(baseline_dir)
-        if self._baseline_is_unusable(baseline_result):
+        if baseline_result is None:
+            baseline_result = self._evaluate(baseline_dir)
+        if self._baseline_is_unusable(baseline_result) or (
+            self.config.abort_on_infrastructure and baseline_result.infra_runs
+        ):
             raise LoopError("the baseline evaluation is incomplete, partial or has error outcomes")
 
         baseline_policy = policy_text(baseline_dir)
@@ -279,6 +305,7 @@ class EvolutionLoop:
             parent_policy=baseline_policy,
             parent_result=baseline_result,
             known_hashes={policy_text_hash(baseline_policy)},
+            history=list(self.initial_history),
         )
         number = self._next_number()
         stop = "max_generations"
@@ -291,4 +318,4 @@ class EvolutionLoop:
             number += 1
         else:
             stop = self._stop_reason(state) or "max_generations"
-        return LoopSummary(list(self._records), stop, state.parent_id)
+        return LoopSummary(list(self._records), stop, state.parent_id, state.parent_result)

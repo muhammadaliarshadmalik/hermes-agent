@@ -145,7 +145,10 @@ def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWr
 def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Optional[str],
                 timeout: float, max_steps: int, traj: TrajectoryWriter,
                 temperature: Optional[float] = None) -> dict[str, int]:
-    from run_agent import AIAgent  # lazy: mock mode and tests never import Hermes
+    from agent.ssl_verify import install_truststore
+
+    # Provider resolution can refresh OAuth before AIAgent initializes its transport.
+    install_truststore()
 
     # Resolve the user's selected route before entering the per-task home. OAuth
     # credentials live in that profile; only task state belongs in the isolated home.
@@ -162,6 +165,8 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
     os.chdir(ws)
     agent = None
     try:
+        from run_agent import AIAgent  # bootstrap inside the isolated home
+
         kwargs: dict[str, Any] = dict(
             model=model, max_iterations=max_steps, run_budget_seconds=timeout,
             quiet_mode=True, save_trajectories=False,
@@ -177,6 +182,11 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
             kwargs["request_overrides"] = {"temperature": temperature}
         agent = AIAgent(**kwargs)
         result = agent.run_conversation(task.prompt)
+        resolved_provider = getattr(agent, "provider", provider)
+        resolved_model = getattr(agent, "model", model)
+        traj.event("resolved_route", provider=resolved_provider, model=resolved_model)
+        if (provider and resolved_provider != provider) or resolved_model != model:
+            raise RuntimeError("benchmark resolved a route other than the requested provider/model")
         for m in result.get("messages", []):
             traj.event("message", message=m)
         traj.event("agent_result", completed=result.get("completed"), api_calls=result.get("api_calls"),

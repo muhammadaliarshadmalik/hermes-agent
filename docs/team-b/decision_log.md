@@ -139,3 +139,92 @@ V1/V2. Verify B1's injection (STATUS: ON HOLD)
 Verify where policy.md reaches the agent and that it changes behavior. On hold until candidate-001 exists (baseline plus one added rule, made with python -m evolve.make_candidate), a model is configured, and B1 has run the sanity tasks (train-008-semver-sorter, train-012-http-status-summary, using --task-id; a --mock run only tests the file formats). TODO(B2): resume when both are true.
 Still open
 Real model provider and ModelClient; real evaluator for python -m bench; threshold T and exemption list (need B1's baseline); interface freeze; the lineage schema PR number; the schema mismatch diagnostic; model and provider strings.
+
+## Week 4 follow-up (2026-12-05)
+
+- **Acceptance rule pending B1 confirmation.** The original experiment recorded its settings in
+  `evolve/state/week4-evolution/acceptance.json`. The baseline counts (11, 12, 11) give a sample
+  standard deviation of 0.57735 tasks. The CLI computes `T = max(1, 2 * std)` from that baseline,
+  and the gate requires `ceil(T * repeats) = 4` extra passes with no regression exemptions.
+  `AcceptanceParams` can be supplied to the loop in code. The CLI derives settings per experiment
+  when given `--baseline-run`, or uses defaults when no baseline is supplied. There is no
+  team-wide frozen configuration. The 36/36 candidate gained two passes over 34/36 and
+  was rejected for insufficient gain. The recorded threshold and original decision still apply to that run.
+- **CSV aggregation.** The failed baseline trace shows the script converted rounded totals to
+  strings. Replaying the exact script in a fresh task workspace reproduced the validator failure.
+  The reference implementation passed. The prompt specifies rounded totals but does not explicitly
+  say JSON numbers, which may contribute to the differing outputs.
+- **Deduplication.** The failed baseline trace shows a shell discovery error during `write_file`,
+  an incomplete Hermes turn with a provider timeout, and a missing module at validation. In a
+  fresh workspace, the missing module reproduced the failure. Writing the exact proposed source
+  made the validator pass, as did the reference. The trace does not establish what caused
+  the unusually long stall or the shell discovery error.
+- **Replication.** The December 5 matched runs in `evolve/state/week4-replication-baseline/`
+  and `evolve/state/week4-replication-candidate/` each recorded 36 TLS connection errors.
+  Those reports are infrastructure evidence. An early Windows trust-store probe reached OAuth
+  refresh. Hermes reported a consumed refresh token but recovered and passed the single
+  CSV probe with zero errors. The benchmark now initializes Hermes' platform certificate
+  store before resolving the provider. The verified retry uses fresh output directories
+  ending in `-verified`. Both policies scored 36/36, with three 12/12 repeats, zero
+  observed variability, and no errors or timeouts. Both baseline failures passed on
+  all three repeats for both policies. The same model, limits, split and task list
+  were used and the bundles matched their recorded hashes. The original two-pass
+  advantage did not recur. Replaying the original gate gave `rejected_tie`.
+  The per-task comparison is in
+  `evolve/state/week4-replication-candidate-verified/comparison.json`.
+- **Promotion and restoration.** The isolated loop test uses controlled scores to accept two
+  consecutive candidates, checks the second prompt and the saved parent links, and restores the
+  previous accepted snapshot and hashes in a separate lineage fork. The original lineage is
+  preserved. The live replication uses the training split. Held-out evaluation stays sealed.
+
+## Week 5 B2 standalone demonstration
+
+The live run reuses the original three-repeat 34/36 training baseline with
+`openai-codex` / `gpt-6-luna`, the 120-second budget, and the 15-step limit.
+Its four-pass gain requirement and empty exemption list are recorded in
+`evolve/state/week5-b2-standalone/acceptance.json`. A perfect candidate can
+gain two passes on this baseline. The live run demonstrates repeated proposal,
+evaluation, and lineage recording under those settings.
+
+To reproduce the live run from the repository root with the original baseline
+reports available, choose a fresh output directory:
+
+```powershell
+.venv\Scripts\python.exe -m evolve --baseline-run evolve/state/week4-baseline --out evolve/state/week5-b2-demo-rerun --generations 3 --repeat 3 --provider openai-codex --model gpt-6-luna
+```
+
+Use the generation plot and `state/lineage.jsonl` to compare each candidate's
+score with the active parent's score. Follow the diff and score report references
+to show the policy edits and task outcomes. Use the controlled tests to demonstrate
+promotion, rejection despite a net gain, continued training from an accepted
+parent, and hash-verified rollback:
+
+```bash
+scripts/run_tests.sh tests/evolve/test_loop.py -k 'test_restore_previous_accepted_parent_with_consistent_lineage or test_regressions_ties_and_small_gains_are_rejected_and_the_parent_stays or test_evaluator_runs_without_heldout_environment_gate'
+```
+
+The isolation test checks the proposal and evaluator environments across two
+accepted generations. It also checks that neither proposal prompt includes the
+fixture's held-out task. The separate sealing tests cover the benchmark runner.
+
+### Week 5 live results
+
+| Generation | Policy | Training passes | Gain vs. active parent | Decision | Learning tokens |
+|---|---|---:|---:|---|---:|
+| 0 | `candidate-000` | 34/36 | — | Baseline | 0 |
+| 1 | `candidate-001` | 35/36 | 1 | Insufficient gain | 726 |
+| 2 | `candidate-002` | 36/36 | 2 | Insufficient gain | 846 |
+| 3 | `candidate-003` | 36/36 | 2 | Insufficient gain | 778 |
+
+All 108 candidate trials completed with no errors or timeouts. The loop stopped
+after three consecutive rejections with `candidate-000` still active. It used
+2,350 proposal tokens. Every policy and directory hash matched lineage, and a
+separate copy of the active parent restored successfully. The Week 4 replication
+baseline also scored 36/36, so these results do not establish a repeatable
+improvement over baseline.
+
+The plot is available as `score-by-generation.png` and `score-by-generation.svg`
+in `evolve/state/week5-b2-standalone/`. The same directory holds the plotting
+script, final result, policy bundles, diffs, and benchmark reports. The focused
+loop, acceptance, variation, isolation, and sealing suites passed 96 tests.
+All 19 repository checks passed.

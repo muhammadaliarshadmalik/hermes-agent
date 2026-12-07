@@ -287,6 +287,9 @@ class AIAgent(
                           "no longer sleep between executions.", DeprecationWarning, stacklevel=2)
         from agent.agent_init import init_agent
         init_agent(self, **init_kwargs)
+        from agent.review_scheduler import SCHEDULER, uses_durable_review
+        if uses_durable_review(self):
+            SCHEDULER.attach(self)
 
     def _get_session_db_for_recall(self):
         """SessionDB for recall, opening the default state DB when no ``session_db`` was passed so the
@@ -790,6 +793,11 @@ class AIAgent(
         kwargs = dict(messages_snapshot=_clone_background_review_messages(messages_snapshot),
                       review_memory=review_memory, review_skills=review_skills, focus=focus, task_cfg=task_cfg,
                       explicit=explicit)
+        if focus is None and not explicit:
+            from agent.review_scheduler import SCHEDULER, uses_durable_review
+            if uses_durable_review(self):
+                SCHEDULER.enqueue(self, **kwargs)
+                return
         if focus is None and not explicit and _review_should_defer(self, task_cfg):
             from agent.review_idle_queue import QUEUE
             QUEUE.enqueue(self, _review_queue_key(self), kwargs)

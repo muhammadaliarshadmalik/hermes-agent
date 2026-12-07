@@ -1,12 +1,51 @@
 """Live model and benchmark adapters for the standalone evolution loop."""
 from __future__ import annotations
 
+import json
+import platform
 import sys
+from dataclasses import replace
 from pathlib import Path
 
+from evolve.candidate import validate_candidate
 from evolve.isolation import run_runner
+from evolve.proposal import train_task_ids_from_manifest
 from evolve.results import EvaluationResult, TaskRun, load_run_dir
 from evolve.variation import ModelResponse
+from evolve.versioning import hash_directory
+
+
+def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
+                  repeat: int, timeout: float, max_steps: int) -> EvaluationResult:
+    """Reuse only complete live training evidence for this artifact and run settings."""
+    from bench.runner.executor import load_baseline_config
+
+    run_dir = run_dir.resolve()
+    bundle = validate_candidate(candidate)
+    defaults = load_baseline_config()
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+    if not isinstance(summary, dict):
+        raise ValueError("baseline summary must be a JSON object")
+    expected = {
+        "split": "train", "mock": False, "partial": False,
+        "provider": provider, "model": model, "repeat": repeat, "timeout_seconds": timeout,
+        "max_steps": max_steps, "temperature_requested": None, "seed": defaults["default_seed"],
+        "candidate_id": bundle["candidate_id"], "candidate_hash": hash_directory(candidate),
+        "pinned_commit": defaults["pinned_commit"], "platform": platform.platform(),
+        "python": sys.version.split()[0],
+    }
+    mismatches = [name for name, value in expected.items() if name not in summary or summary[name] != value]
+    if mismatches:
+        raise ValueError("baseline settings differ: " + ", ".join(mismatches))
+    result = load_run_dir(run_dir)
+    task_ids = train_task_ids_from_manifest()
+    reported_tasks = summary.get("task_ids")
+    expected_runs = {(task_id, index) for task_id in task_ids for index in range(1, repeat + 1)}
+    if (not result.complete or result.split != "train" or result.error_runs
+            or not isinstance(reported_tasks, list) or sorted(task_ids) != sorted(map(str, reported_tasks))
+            or {run.key for run in result.runs} != expected_runs):
+        raise ValueError("baseline must cover every training task and repeat without task errors")
+    return result
 
 
 def configured_route() -> tuple[str, str]:
@@ -74,10 +113,10 @@ class BenchmarkEvaluator:
                    "--provider", self.provider, "--model", self.model]
         result = run_runner(command, cwd=self.root, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
-        if result.returncode not in (0, 1, 2):
-            raise RuntimeError(f"benchmark exited {result.returncode}: {result.stderr[-500:]}")
         if result.returncode == 2:
             raise RuntimeError(f"benchmark rejected the run: {result.stderr[-500:]}")
+        if result.returncode not in (0, 1) or not (out / "summary.json").is_file():
+            return EvaluationResult((), complete=False, source=out.as_posix())
         return load_run_dir(out)
 
     def rerun(self, candidate_dir: Path, runs: list[TaskRun]) -> list[TaskRun]:
@@ -96,8 +135,9 @@ class BenchmarkEvaluator:
                                 encoding="utf-8", errors="replace")
             if result.returncode == 2:
                 raise RuntimeError(f"benchmark rejected retry: {result.stderr[-500:]}")
-            retry = load_run_dir(out).runs[0]
-            replacements.append(TaskRun(run.task_id, run.repeat, retry.outcome, retry.passed,
-                                        retry.tokens, retry.steps, retry.time_seconds,
-                                        retry.failure_reason))
+            if result.returncode not in (0, 1) or not (out / "summary.json").is_file():
+                continue
+            retry = load_run_dir(out)
+            if retry.complete and retry.partial and len(retry.runs) == 1 and retry.runs[0].task_id == run.task_id:
+                replacements.append(replace(retry.runs[0], repeat=run.repeat))
         return replacements

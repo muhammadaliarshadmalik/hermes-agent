@@ -73,10 +73,12 @@ def build_feedback(result: EvaluationResult) -> str:
 class VariationAgent:
     """Ask a text-only ModelClient for one full replacement policy and its description."""
 
-    def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger) -> None:
+    def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger,
+                 *, procedure_scope: str | None = None) -> None:
         self.client = client
         self.rules = rules
         self.ledger = ledger
+        self.procedure_scope = procedure_scope
 
     def _prompt(
         self,
@@ -100,6 +102,9 @@ class VariationAgent:
             "must be the complete replacement text. Do not mention held-out data, benchmark "
             "internals, or forbidden terms/task identifiers."
         )
+        if self.procedure_scope is not None:
+            system += (" Refine only the supplied procedure. Preserve its applicability and "
+                       "improve prerequisites, ordering, verification, recovery or boundary cases.")
         user = (
             f"Candidate id: {candidate_id}\n\nCurrent complete policy:\n{current_policy}\n"
             f"\nTRAIN failure feedback only:\n{feedback}\n\nLast attempts:\n{history_text}\n"
@@ -108,6 +113,8 @@ class VariationAgent:
             f"{self.rules.min_description_chars}-{self.rules.max_description_chars} chars.\n"
             f"Forbidden strings: {json.dumps(forbidden, ensure_ascii=False)}"
         )
+        if self.procedure_scope is not None:
+            user = f"Procedure scope: {self.procedure_scope}\n\n" + user
         return system, user
 
     def propose(

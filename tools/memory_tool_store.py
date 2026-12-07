@@ -174,6 +174,24 @@ def _stale_entry_message(entry: str) -> str:
 # silent about the loss (#117952). Same convention as _error(**extra).
 
 
+def create_memory_store(provider_name="", *, provider=None, fallback=None, **kwargs):
+    """Select a provider's native store through the same loader as external recall."""
+    from agent.memory_provider import is_core_memory_provider
+
+    if provider is None and not is_core_memory_provider(provider_name):
+        from plugins.memory import load_memory_provider
+
+        provider = load_memory_provider(provider_name)
+        if provider is None:
+            raise RuntimeError(f"Configured memory provider {provider_name!r} could not be loaded")
+    factory = getattr(provider, "create_native_store", None)
+    if factory is not None:
+        store = factory(**kwargs)
+        if store is not None:
+            return store
+    return (fallback or MemoryStore)(**kwargs)
+
+
 class MemoryStore:
     """Bounded curated memory with file persistence; one instance per AIAgent.
     ``_system_prompt_snapshot`` is frozen at load time (prefix-cache stable);
@@ -184,6 +202,7 @@ class MemoryStore:
     # to budget exhaustion and suppress the user's reply.
     # See #42405.
     _MAX_CONSOLIDATION_FAILURES_PER_TURN = 3
+    uses_markdown = True
 
     def __init__(self, memory_char_limit: int = 2200, user_char_limit: int = 1375, *,
                  memory_enabled: bool = True, user_profile_enabled: bool = True):

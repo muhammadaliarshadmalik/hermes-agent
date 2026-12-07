@@ -46,17 +46,24 @@ from tools.memory_tool_store import (
 
 def load_on_disk_store() -> MemoryStore:
     """Fresh on-disk MemoryStore with configured limits/flags for contexts with no live
-    agent (gateway, Desktop, ``/memory``) so approvals enforce the SAME caps as
-    ``agent_init``. Falls back to defaults if config can't load; never raises."""
+    agent (gateway, Desktop, ``/memory``) so approvals use the same caps as
+    ``agent_init``. Backend failures propagate instead of creating a second store."""
+    from tools.memory_tool_store import create_memory_store
+
     try:
         from hermes_cli.config import load_config
         config = load_config() or {}
         mem_cfg = get_builtin_memory_config(config)
         memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
-        store = MemoryStore(int(mem_cfg.get("memory_char_limit", 2200)), int(mem_cfg.get("user_char_limit", 1375)),
-                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
     except Exception:
-        store = MemoryStore()  # config optional — fall back to defaults rather than break /memory
+        mem_cfg = {}
+        memory_enabled = user_profile_enabled = True
+    store = create_memory_store(
+        mem_cfg.get("provider", ""), fallback=MemoryStore,
+        memory_char_limit=int(mem_cfg.get("memory_char_limit", 2200)),
+        user_char_limit=int(mem_cfg.get("user_char_limit", 1375)),
+        memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled,
+    )
     store.load_from_disk()
     return store
 

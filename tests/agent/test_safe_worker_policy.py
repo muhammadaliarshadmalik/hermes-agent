@@ -197,7 +197,8 @@ def test_safe_worker_bypasses_rule_readers_even_without_cli_flags(tmp_path, mode
         skills = build_skills_system_prompt()
         preloaded = build_preloaded_skills_prompt(["probe"])
         hints = SubdirectoryHintTracker(str(project)).check_tool_call("read_file", {"path": str(sub / "file.py")})
-        from agent.agent_init import _init_memory, _select_context_engine
+        from agent.agent_init import _select_context_engine
+        from agent.agent_init_memory_provider import _init_memory
         from types import SimpleNamespace
         agent = SimpleNamespace(enabled_toolsets=["memory"], disabled_toolsets=[])
         _init_memory(agent, {"memory": {"memory_enabled": True, "user_profile_enabled": True}}, False, "cli")
