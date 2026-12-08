@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from evolve.isolation import run_runner
@@ -53,7 +54,8 @@ class BenchmarkEvaluator:
     """Run B1's benchmark with the same route used by the variation agent."""
 
     def __init__(self, root: Path, output_dir: Path, provider: str, model: str,
-                 repeat: int = 3, timeout: float = 120, max_steps: int = 15) -> None:
+                 repeat: int = 3, timeout: float = 120, max_steps: int = 15,
+                 *, development_tasks: tuple[str, ...] = ()) -> None:
         self.root = root
         self.output_dir = output_dir
         self.provider = provider
@@ -61,6 +63,7 @@ class BenchmarkEvaluator:
         self.repeat = repeat
         self.timeout = timeout
         self.max_steps = max_steps
+        self.development_tasks = development_tasks
         self._number = 0
 
     def evaluate(self, candidate_dir: Path, split: str) -> EvaluationResult:
@@ -72,13 +75,24 @@ class BenchmarkEvaluator:
                    "--split", "train", "--repeat", str(self.repeat), "--out", str(out.resolve()),
                    "--timeout", str(self.timeout), "--max-steps", str(self.max_steps),
                    "--provider", self.provider, "--model", self.model]
+        for task_id in self.development_tasks:
+            command.extend(("--task-id", task_id))
         result = run_runner(command, cwd=self.root, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
         if result.returncode not in (0, 1, 2):
             raise RuntimeError(f"benchmark exited {result.returncode}: {result.stderr[-500:]}")
         if result.returncode == 2:
             raise RuntimeError(f"benchmark rejected the run: {result.stderr[-500:]}")
-        return load_run_dir(out)
+        evaluation = load_run_dir(out)
+        if self.development_tasks and evaluation.complete:
+            expected = {(task_id, repeat) for task_id in self.development_tasks
+                        for repeat in range(1, self.repeat + 1)}
+            if {run.key for run in evaluation.runs} != expected or evaluation.split != "train":
+                raise ValueError("development report does not cover the selected family suite")
+            # The runner marks subsets partial relative to the general suite. The exact
+            # matrix above makes this report complete for the selected procedural suite.
+            evaluation = replace(evaluation, partial=False)
+        return evaluation
 
     def rerun(self, candidate_dir: Path, runs: list[TaskRun]) -> list[TaskRun]:
         # A per-task rerun is explicitly a partial run. Its reports replace errors in the

@@ -280,7 +280,40 @@ class EvolutionLoop:
             parent_result=baseline_result,
             known_hashes={policy_text_hash(baseline_policy)},
         )
-        number = self._next_number()
+        return self._advance(state, self._next_number())
+
+    def resume(
+        self, records: list[dict[str, Any]], parent_result: EvaluationResult,
+    ) -> LoopSummary:
+        """Continue a previously recorded run using its accepted parent's evaluation."""
+        if self._records or not records:
+            raise LoopError("resume requires an existing lineage and a fresh loop")
+        parent = next(record for record in reversed(records) if record["accepted"])
+        if (self._baseline_is_unusable(parent_result) or parent_result.split != "train"
+                or parent_result.pass_rate != parent["score"]):
+            raise LoopError("the saved parent evaluation does not match lineage")
+        parent_id = parent["candidate_id"]
+        parent_dir = self.artifacts_dir / parent_id
+        validate_candidate(parent_dir, self.config.proposal_rules.max_policy_bytes)
+        if hash_directory(parent_dir) != parent["artifact_hash"]:
+            raise LoopError("the saved parent snapshot does not match lineage")
+        history = [
+            HistoryItem(record["candidate_id"], "previous attempt", record["decision_reason"],
+                        record["score"], record["accepted"])
+            for record in records[1:]
+        ]
+        state = _State(
+            parent_id=parent_id,
+            parent_policy=policy_text(parent_dir),
+            parent_result=parent_result,
+            known_hashes={record["policy_hash"] for record in records if record["policy_hash"]},
+            history=history,
+        )
+        next_record_number = max(int(record["candidate_id"].removeprefix("candidate-"))
+                                 for record in records) + 1
+        return self._advance(state, max(next_record_number, self._next_number()))
+
+    def _advance(self, state: _State, number: int) -> LoopSummary:
         stop = "max_generations"
         for _ in range(self.config.max_generations):
             reason = self._stop_reason(state)
