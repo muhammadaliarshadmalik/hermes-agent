@@ -73,10 +73,12 @@ def build_feedback(result: EvaluationResult) -> str:
 class VariationAgent:
     """Ask a text-only ModelClient for one full replacement policy and its description."""
 
-    def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger) -> None:
+    def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger,
+                 *, procedural: bool = False) -> None:
         self.client = client
         self.rules = rules
         self.ledger = ledger
+        self.procedural = procedural
 
     def _prompt(
         self,
@@ -100,6 +102,12 @@ class VariationAgent:
             "must be the complete replacement text. Do not mention held-out data, benchmark "
             "internals, or forbidden terms/task identifiers."
         )
+        if self.procedural:
+            system += (
+                " The policy slot contains one reusable procedure. Preserve its scope and "
+                "applicability. Refine prerequisites, steps, recovery or verification where "
+                "the supplied evidence supports a change."
+            )
         user = (
             f"Candidate id: {candidate_id}\n\nCurrent complete policy:\n{current_policy}\n"
             f"\nTRAIN failure feedback only:\n{feedback}\n\nLast attempts:\n{history_text}\n"

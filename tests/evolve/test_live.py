@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from evolve.live import HermesModelClient, configured_route
+from evolve.live import BenchmarkEvaluator, HermesModelClient, configured_route
+from evolve.results import EvaluationResult, TaskRun
 
 
 def test_configured_route_uses_main_model(monkeypatch):
@@ -39,3 +40,19 @@ def test_model_client_sends_text_only_and_tracks_usage(monkeypatch):
     assert calls[0]["messages"] == [
         {"role": "system", "content": "system"}, {"role": "user", "content": "user"},
     ]
+
+
+def test_procedural_family_requires_exact_task_matrix(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("evolve.live.run_runner", lambda command, **_: (
+        calls.append(command) or SimpleNamespace(returncode=0, stderr="")
+    ))
+    run = TaskRun("migration", 1, "passed", True, 0, 0, 0.0, None)
+    monkeypatch.setattr("evolve.live.load_run_dir", lambda _: EvaluationResult((run,), partial=True))
+    evaluator = BenchmarkEvaluator(tmp_path, tmp_path, "provider", "model", repeat=1,
+                                   development_tasks=("migration",))
+    assert evaluator.evaluate(tmp_path / "candidate-000", "train").partial is False
+    assert calls[0][-2:] == ["--task-id", "migration"]
+    evaluator.repeat = 2
+    with pytest.raises(ValueError, match="does not cover"):
+        evaluator.evaluate(tmp_path / "candidate-000", "train")

@@ -1,0 +1,200 @@
+--- a/memd/clients/python/prime_learning.py
++++ b/memd/clients/python/prime_learning.py
+@@ -50,6 +50,9 @@
+ 
+     def rollback(self, artifact_id: str, version: int | None) -> None:
+         return None
++
++
++_ANY_BASELINE = object()
+ 
+ 
+ class PrimeLearner:
+@@ -246,7 +249,8 @@
+         return proposal_id
+ 
+     def validate(self, proposal_id: str, fixtures: Iterable[object],
+-                 evaluator: Callable[[str, object], float]) -> dict:
++                 evaluator: Callable[[str, object], float], *,
++                 expected_baseline_version=_ANY_BASELINE) -> dict:
+         """Compare baseline and candidate, then commit only against the same baseline."""
+         fixtures = list(fixtures)
+         if not fixtures:
+@@ -259,6 +263,11 @@
+             proposal["status"] = "validating"
+             scope_state = data["scopes"].get(proposal["scope"], {})
+             baseline_version = scope_state.get("active_version")
++            if expected_baseline_version is not _ANY_BASELINE and baseline_version != expected_baseline_version:
++                proposal["status"] = "failed"
++                proposal["failure"] = "active artifact changed during candidate generation"
++                self._write(data)
++                raise RuntimeError(proposal["failure"])
+             versions = scope_state.get("versions", [])
+             previous = next((v for v in versions if v["version"] == baseline_version), None)
+             baseline_body = previous["body"] if previous else ""
+@@ -321,7 +330,8 @@
+         return report
+ 
+     def learn(self, scope: str, candidate_generator: Callable, fixtures: Iterable,
+-              evaluator: Callable, *, eligible_ids: Iterable[str] | None = None) -> dict | None:
++              evaluator: Callable, *, eligible_ids: Iterable[str] | None = None,
++              require_same_baseline: bool = False) -> dict | None:
+         """Claim eligible experience once, generate one candidate, and evaluate it."""
+         allowed_ids = set(eligible_ids) if eligible_ids is not None else None
+         with self._locked():
+@@ -370,7 +380,11 @@
+                 data = self._read()
+                 data["learning_runs"][run_id].update(status="evaluating", proposal_id=proposal_id)
+                 self._write(data)
+-            report = self.validate(proposal_id, fixtures, evaluator)
++            baseline = active["version"] if active else None
++            report = self.validate(
++                proposal_id, fixtures, evaluator,
++                expected_baseline_version=baseline if require_same_baseline else _ANY_BASELINE,
++            )
+             with self._locked():
+                 data = self._read()
+                 data["learning_runs"][run_id]["status"] = "accepted" if report["accepted"] else "rejected"
+--- a/memd/clients/python/prime_integration.py
++++ b/memd/clients/python/prime_integration.py
+@@ -254,8 +254,30 @@
+         return int(all(item["passed"] for item in check_results))
+ 
+     evaluate.evidence = []
++    avo = config.get("avo") or {}
++    mode = avo.get("mode", "off")
++    if mode != "off":
++        try:
++            from evolve.prime import wrap_prime_generator
++        except ModuleNotFoundError as exc:
++            if exc.name not in {"evolve", "evolve.prime"}:
++                raise
++            logger.warning("Prime AVO refinement unavailable; running ordinary Prime validation")
++            mode = "off"
++        else:
++            def evaluate_refinement(guidance, fixture):
++                try:
++                    return evaluate(guidance, fixture)
++                finally:
++                    evaluate.evidence.clear()
++
++            generate = wrap_prime_generator(
++                generate, evaluate_refinement, validation_tasks, avo,
++                get_hermes_home() / "avo" / "procedures", scope,
++            )
+     return learner.learn(scope, generate, validation_tasks, evaluate,
+-                         eligible_ids=[item["experience_id"] for item in eligible])
++                         eligible_ids=[item["experience_id"] for item in eligible],
++                         require_same_baseline=mode == "active")
+ 
+ 
+ def _queue_automatic_review(ctx, learner: PrimeLearner, config: dict, experience_id: str) -> bool:
+--- a/tests/plugins/memory/test_prime_review_e2e.py
++++ b/tests/plugins/memory/test_prime_review_e2e.py
+@@ -27,6 +27,11 @@
+         refs = sorted(set(re.findall(r'experience_id\W+([0-9a-f]{32})', text)))
+         return json.dumps({"should_refine": True, "body": f"{_RULE}: end deploy answers with VERIFIED.",
+                            "evidence_refs": refs})
++    if "The policy slot contains one reusable procedure" in text:
++        return json.dumps({"policy": f"{_RULE}: end deploy answers with VERIFIED. Check the deploy log first.",
++                           "description": "Verify the deploy log"})
++    if "[Prime validation run " in text and "Development fixture" in text:
++        return "VERIFIED" if "Check the deploy log first." in text else "plain"
+     if "[Prime validation run " in text:
+         return "VERIFIED" if _RULE in text else "plain"
+     return "done"
+@@ -186,3 +191,69 @@
+         assert [("## Evaluated procedural guidance" in text) for text in children] == [False] * 4
+     finally:
+         agent.close()
++
++
++def test_avo_finalist_goes_through_prime_activation(home, model_server, capsys):
++    pytest.importorskip("evolve.prime")
++    from ruamel.yaml import YAML
++
++    from cli import HermesCLI
++    from run_agent import AIAgent
++
++    url = f"http://127.0.0.1:{model_server.server_port}/v1"
++    _write_config(home, url, "manual")
++    config_path = home / "config.yaml"
++    config = YAML(typ="safe").load(config_path.read_text(encoding="utf-8"))
++    prime = config["learning"]["prime"]
++    fixture = prime["validation_tasks"][0]
++    prime["minimum_experiences"] = 1
++    prime["avo"] = {
++        "mode": "active",
++        "suite_version": "deploy-v1",
++        "repeats": 1,
++        "generations": 1,
++        "development_tasks": [{**fixture, "task_id": "deploy-dev", "instructions": "Development fixture"}],
++        "promotion_tasks": [{**fixture, "task_id": "deploy-promotion", "instructions": "Promotion fixture"}],
++    }
++    config_path.write_text(json.dumps(config), encoding="utf-8")
++    kwargs = dict(model="fake-model", provider="custom", base_url=url, api_key="local-fake-key",
++                  enabled_toolsets=["todo"], quiet_mode=True, skip_context_files=True, platform="cli")
++    agent = AIAgent(**kwargs)
++    cli = SimpleNamespace(agent=agent)
++    db = home / "learning" / "prime.json"
++
++    def read_store():
++        return json.loads(db.read_text(encoding="utf-8"))
++
++    def command(args):
++        capsys.readouterr()
++        HermesCLI._run_plugin_slash_command(cli, "/memd-learn", args)
++        return capsys.readouterr().out
++
++    try:
++        agent.run_conversation("deploy request with actual experience")
++        (experience_id,) = read_store()["experiences"]
++        command(f"label {experience_id} success")
++        output = command("review")
++        state = read_store()
++        assert "accepted as version 1" in output, (output, state)
++        assert list(state["experiences"]) == [experience_id]
++        (version,) = state["scopes"]["global"]["versions"]
++        assert "Check the deploy log first." in version["body"]
++        assert version["evidence_refs"] == [experience_id]
++        run_id, candidate = version["candidate_id"].split("/")
++        assert candidate == "candidate-001"
++        run_dir = home / "avo" / "procedures" / run_id
++        report = json.loads((run_dir / "promotion.json").read_text(encoding="utf-8"))
++        assert report["approved"] and report["candidate_id"] == candidate
++        assert len(version["validation"]["evidence"]) == 2
++
++        future = AIAgent(**kwargs)
++        try:
++            future.run_conversation("unseen deploy request")
++            request = json.dumps(model_server.requests[-1]["messages"])
++            assert request.count("Check the deploy log first.") == 1
++        finally:
++            future.close()
++    finally:
++        agent.close()
+--- a/memd/tests/test_prime_learning.py
++++ b/memd/tests/test_prime_learning.py
+@@ -94,6 +94,22 @@
+         report = self.learner.learn("global", generate, [1], lambda body, fixture: int(bool(body)))
+ 
+         self.assertTrue(report and report["accepted"])
++
++    def test_active_version_change_during_refinement_blocks_final_validation(self):
++        self.learner.observe({"experience_id": "first", "task_id": "task", "objective_outcome": True})
++
++        def generate(_experiences, active):
++            self.assertIsNone(active)
++            competing = self.learner.propose("scope", "Already published.", ["other"])
++            self.learner.validate(competing, [1], lambda body, _fixture: int(bool(body)))
++            return {"body": "Stale finalist.", "evidence_refs": ["first"]}
++
++        with self.assertRaisesRegex(RuntimeError, "active artifact changed during candidate generation"):
++            self.learner.learn("scope", generate, [1], lambda *_: self.fail("stale finalist was evaluated"),
++                               require_same_baseline=True)
++        self.assertEqual(self.learner.active("scope")["body"], "Already published.")
++        statuses = {p["body"]: p["status"] for p in self.learner._read()["proposals"].values()}
++        self.assertEqual(statuses["Stale finalist."], "failed")
+ 
+     def test_unknown_outcome_is_not_learning_evidence(self):
+         self.learner.observe({"experience_id": "exp-unknown", "task_id": "task", "objective_outcome": None})

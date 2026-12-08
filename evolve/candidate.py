@@ -149,6 +149,35 @@ def _bundle_bytes(bundle: dict[str, Any]) -> bytes:
     return (json.dumps(ordered, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def create_seed_candidate(
+    artifacts_dir: str | Path,
+    body: str,
+    description: str,
+    max_policy_bytes: int = DEFAULT_MAX_POLICY_BYTES,
+) -> Path:
+    """Import externally supplied procedural guidance as candidate zero."""
+    data = body.encode("utf-8")
+    if not body.strip() or len(data) > max_policy_bytes:
+        raise CandidateError(f"seed guidance must be nonempty and at most {max_policy_bytes} bytes")
+
+    seed = Path(artifacts_dir) / "candidate-000"
+    seed.mkdir(parents=True)
+    try:
+        bundle = {
+            "candidate_id": seed.name,
+            "parent_id": None,
+            "description": description,
+            "policy_file": "procedure.md",
+        }
+        (seed / BUNDLE_FILE).write_bytes(_bundle_bytes(bundle))
+        (seed / bundle["policy_file"]).write_bytes(data)
+        validate_candidate(seed, max_policy_bytes)
+    except Exception:
+        shutil.rmtree(seed, ignore_errors=True)
+        raise
+    return seed
+
+
 def create_child_candidate(
     artifacts_dir: str | Path,
     parent_id: str,
