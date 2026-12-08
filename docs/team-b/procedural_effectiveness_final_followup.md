@@ -6,6 +6,8 @@ The untouched original Hermes reference is
 `d1b46d718ffe675427928eff7e5fff69bcb4519b`. See the
 [initial integration report](procedural_refinement.md) and
 [first effectiveness follow-up](procedural_effectiveness_followup.md).
+The [workspace follow-up](workspace_learning.md) covers file-based
+learning and the new same-workspace intent selector.
 
 ## A. Why Bluefin degraded
 
