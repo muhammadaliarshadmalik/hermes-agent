@@ -1,0 +1,108 @@
+--- a/memd/clients/python/prime_learning.py
++++ b/memd/clients/python/prime_learning.py
+@@ -279,7 +279,14 @@
+             candidate = [float(evaluator(proposal_body, item)) for item in fixtures]
+             if not all(math.isfinite(score) for score in [*baseline, *candidate]):
+                 raise ValueError("evaluator scores must be finite numbers")
+-            accepted = all(new >= old for new, old in zip(candidate, baseline)) and mean(candidate) > mean(baseline)
++            mandatory_passed = all(
++                score == 1 for fixture, score in zip(fixtures, candidate, strict=True)
++                if isinstance(fixture, dict) and fixture.get("mandatory")
++            )
++            accepted = (
++                mandatory_passed and all(new >= old for old, new in zip(baseline, candidate))
++                and mean(candidate) > mean(baseline)
++            )
+             report = {
+                 "accepted": accepted,
+                 "baseline_scores": baseline,
+--- a/memd/clients/python/prime_integration.py
++++ b/memd/clients/python/prime_integration.py
+@@ -256,28 +256,52 @@
+     evaluate.evidence = []
+     avo = config.get("avo") or {}
+     mode = avo.get("mode", "off")
+-    if mode != "off":
++    if avo.get("promotion_tasks") or mode != "off":
+         try:
+-            from evolve.prime import wrap_prime_generator
++            from evolve.prime import publication_tasks, wrap_prime_generator
+         except ModuleNotFoundError as exc:
+-            if exc.name not in {"evolve", "evolve.prime"}:
++            if exc.name not in {"evolve", "evolve.prime"} or avo.get("promotion_tasks"):
+                 raise
+-            logger.warning("Prime AVO refinement unavailable; running ordinary Prime validation")
+-            mode = "off"
++            logger.warning("Prime AVO unavailable; running ordinary Prime validation")
+         else:
+-            def evaluate_refinement(guidance, fixture):
++            validation_tasks = publication_tasks(validation_tasks, avo)
++            cache = {}
++
++            def evaluate_without_evidence(guidance, fixture):
++                start = len(evaluate.evidence)
+                 try:
+                     return evaluate(guidance, fixture)
+                 finally:
+-                    evaluate.evidence.clear()
+-
++                    del evaluate.evidence[start:]
++
++            def prepare_publication(guidance, fixture):
++                key = (guidance, id(fixture))
++                if key not in cache:
++                    start = len(evaluate.evidence)
++                    try:
++                        score = evaluate(guidance, fixture)
++                        cache[key] = (score, evaluate.evidence[start:])
++                    finally:
++                        del evaluate.evidence[start:]
++                return cache[key][0]
++
++            def publish_evaluation(guidance, fixture):
++                score = prepare_publication(guidance, fixture)
++                publish_evaluation.evidence.extend(cache[(guidance, id(fixture))][1])
++                return score
++
++            publish_evaluation.evidence = []
+             generate = wrap_prime_generator(
+-                generate, evaluate_refinement, validation_tasks, avo,
++                generate, evaluate_without_evidence, validation_tasks, avo,
+                 get_hermes_home() / "avo" / "procedures", scope,
++                publication_evaluate=prepare_publication,
+             )
++            if mode == "active":
++                return learner.learn(scope, generate, validation_tasks, publish_evaluation,
++                                     eligible_ids=[item["experience_id"] for item in eligible],
++                                     require_same_baseline=True)
+     return learner.learn(scope, generate, validation_tasks, evaluate,
+-                         eligible_ids=[item["experience_id"] for item in eligible],
+-                         require_same_baseline=mode == "active")
++                         eligible_ids=[item["experience_id"] for item in eligible])
+ 
+ 
+ def _queue_automatic_review(ctx, learner: PrimeLearner, config: dict, experience_id: str) -> bool:
+--- a/tests/plugins/memory/test_prime_review_e2e.py
++++ b/tests/plugins/memory/test_prime_review_e2e.py
+@@ -31,6 +31,8 @@
+         return json.dumps({"policy": f"{_RULE}: end deploy answers with VERIFIED. Check the deploy log first.",
+                            "description": "Verify the deploy log"})
+     if "[Prime validation run " in text and "Development fixture" in text:
++        return "VERIFIED" if "Check the deploy log first." in text else "plain"
++    if "[Prime validation run " in text and "Promotion fixture" in text:
+         return "VERIFIED" if "Check the deploy log first." in text else "plain"
+     if "[Prime validation run " in text:
+         return "VERIFIED" if _RULE in text else "plain"
+@@ -244,9 +246,9 @@
+         run_id, candidate = version["candidate_id"].split("/")
+         assert candidate == "candidate-001"
+         run_dir = home / "avo" / "procedures" / run_id
+-        report = json.loads((run_dir / "promotion.json").read_text(encoding="utf-8"))
+-        assert report["approved"] and report["candidate_id"] == candidate
+-        assert len(version["validation"]["evidence"]) == 2
++        report = json.loads((run_dir / "publication-selection.json").read_text(encoding="utf-8"))
++        assert report["selected"] == candidate
++        assert len(version["validation"]["evidence"]) == 4
+ 
+         future = AIAgent(**kwargs)
+         try:

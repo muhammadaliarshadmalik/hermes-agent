@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from uuid import uuid4
 
+from evolve.acceptance import AcceptanceParams
 from evolve.candidate import create_seed_candidate, policy_text_hash, read_bundle
 from evolve.lineage.store import LineageStore
 from evolve.loop import EvolutionLoop, LoopConfig
@@ -18,9 +19,17 @@ from utils import atomic_write_text
 
 
 @dataclass(frozen=True)
+class FixtureVerdict:
+    """Deterministic result and an optional trusted development diagnosis."""
+
+    passed: bool
+    diagnostic: str | None = None
+
+
+@dataclass(frozen=True)
 class ProceduralFixture:
     task_id: str
-    evaluate: Callable[[str], bool]
+    evaluate: Callable[[str], bool | FixtureVerdict]
 
 
 @dataclass(frozen=True)
@@ -28,10 +37,11 @@ class ProceduralSuite:
     version: str
     development: tuple[ProceduralFixture, ...]
     promotion: tuple[ProceduralFixture, ...]
+    development_only: bool = False
 
     def __post_init__(self) -> None:
         ids = [fixture.task_id for fixture in (*self.development, *self.promotion)]
-        if not self.version or not self.development or not self.promotion:
+        if not self.version or not self.development or (not self.promotion and not self.development_only):
             raise ValueError("a versioned suite needs development and promotion fixtures")
         if not all(ids) or len(ids) != len(set(ids)):
             raise ValueError("development and promotion fixture IDs must be unique")
@@ -42,11 +52,14 @@ def _run_fixtures(body: str, fixtures: tuple[ProceduralFixture, ...],
     runs = []
     for fixture in fixtures:
         for repeat in range(1, repeats + 1):
-            passed = fixture.evaluate(body)
+            verdict = fixture.evaluate(body)
+            passed = verdict.passed if isinstance(verdict, FixtureVerdict) else verdict
             if type(passed) is not bool:
                 raise ValueError("procedural fixture evaluator must return a boolean verdict")
             outcome = "passed" if passed else "failed"
             reason = None if passed else "objective checks failed"
+            if reason and split == "train" and isinstance(verdict, FixtureVerdict) and verdict.diagnostic:
+                reason = verdict.diagnostic[:300]
             runs.append(TaskRun(fixture.task_id, repeat, outcome, passed, 0, 0, 0.0, reason))
     return EvaluationResult(tuple(runs), split=split)
 
@@ -122,6 +135,10 @@ def refine_procedure(
     generations: int = 2,
     resume: bool = False,
     evidence_refs: tuple[str, ...] = (),
+    promote: bool = True,
+    min_gain_tasks: float = 1.0,
+    stop_at_ceiling: bool = False,
+    repair_steps: int = 0,
 ) -> ProceduralFinalist | None:
     """Return a finalist for the host's final validation and activation gate.
 
@@ -131,18 +148,30 @@ def refine_procedure(
     """
     if repeats < 1 or generations < 0 or not artifact_id.strip():
         raise ValueError("provide an artifact ID, positive repeats and nonnegative generations")
+    if promote and suite.development_only:
+        raise ValueError("development-only suites cannot open standalone promotion")
+    if not math.isfinite(min_gain_tasks) or min_gain_tasks <= 0:
+        raise ValueError("minimum gain must be finite and positive")
+    if type(repair_steps) is not int or not 0 <= repair_steps <= 3:
+        raise ValueError("repair_steps must be between zero and three")
     out = out.resolve()
     if not resume:
         out.mkdir(parents=True)
     with _run_lock(out / ".lock"):
+        if resume and ((out / ".promotion-started").exists() or any(out.glob("promotion*.json"))):
+            raise ValueError("cannot resume development after opening the sealed promotion suite")
         return _refine(original, active, artifact_id, suite, agent, out, repeats, generations,
-                       resume, evidence_refs)
+                       resume, evidence_refs, promote, min_gain_tasks, stop_at_ceiling, repair_steps)
 
 
 def _refine(
     original: str, active: str, artifact_id: str, suite: ProceduralSuite,
     agent: VariationAgent, out: Path, repeats: int, generations: int, resume: bool,
     evidence_refs: tuple[str, ...],
+    promote: bool,
+    min_gain_tasks: float,
+    stop_at_ceiling: bool,
+    repair_steps: int,
 ) -> ProceduralFinalist | None:
     development_ids = [fixture.task_id for fixture in suite.development]
     rules = replace(agent.rules, task_ids=frozenset(development_ids))
@@ -156,6 +185,23 @@ def _refine(
         "development_ids": development_ids,
         "evidence_refs": list(evidence_refs),
     }
+    if min_gain_tasks != 1.0:
+        metadata["min_gain_tasks"] = min_gain_tasks
+    if repair_steps:
+        from evolve.variation.repair import DevelopmentRepairAgent
+
+        fixtures = {fixture.task_id: fixture for fixture in suite.development}
+
+        def probe(candidate_id, step, task_id, body):
+            result = _run_fixtures(body, (fixtures[task_id],), "train", 1)
+            folder = out / "repair"
+            folder.mkdir(exist_ok=True)
+            _write_json(folder / f"{candidate_id}-{step}.json",
+                        {"body": body, "evaluation": asdict(result)})
+            return result
+
+        metadata["repair_steps"] = repair_steps
+        procedural_agent = DevelopmentRepairAgent(agent.client, rules, agent.ledger, probe, repair_steps)
     manifest = out / "procedure.json"
     if resume:
         if json.loads(manifest.read_text(encoding="utf-8")) != metadata:
@@ -174,12 +220,17 @@ def _refine(
     evaluator = _DevelopmentEvaluator(suite.development, repeats, out / "development")
     loop = EvolutionLoop(
         artifacts, state, evaluator, procedural_agent, store,
-        config=LoopConfig(max_generations=generations, proposal_rules=rules, seal_baseline=True),
+        config=LoopConfig(max_generations=generations, proposal_rules=rules, seal_baseline=True,
+                          acceptance=AcceptanceParams(min_gain_tasks=min_gain_tasks),
+                          stop_at_ceiling=stop_at_ceiling),
     )
     parent = store.current_parent()
     summary = loop.resume(store.records(), evaluator.load(parent["candidate_id"])) if parent else loop.run()
+    if not promote:
+        return None
     candidate_id = summary.current_parent_id
     body = _body(artifacts / candidate_id)
+    (out / ".promotion-started").touch(exist_ok=False)
     baseline = _run_fixtures(active, suite.promotion, "heldout", repeats)
     finalist = _run_fixtures(body, suite.promotion, "heldout", repeats)
     content_hash = policy_text_hash(body)
@@ -193,6 +244,6 @@ def _refine(
         "finalist_passes": finalist.passes_by_task(),
         "approved": approved,
     }
-    report_path = out / (f"promotion-{uuid4().hex}.json" if resume else "promotion.json")
+    report_path = out / "promotion.json"
     _write_json(report_path, report)
     return ProceduralFinalist(candidate_id, body, content_hash, report_path) if approved else None

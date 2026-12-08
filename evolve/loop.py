@@ -73,6 +73,7 @@ class LoopConfig:
     acceptance: AcceptanceParams = field(default_factory=AcceptanceParams)
     proposal_rules: ProposalRules = field(default_factory=ProposalRules)
     seal_baseline: bool = False  # sealing makes files read-only, which can annoy git on Windows
+    stop_at_ceiling: bool = False
 
 
 @dataclass
@@ -297,11 +298,7 @@ class EvolutionLoop:
         validate_candidate(parent_dir, self.config.proposal_rules.max_policy_bytes)
         if hash_directory(parent_dir) != parent["artifact_hash"]:
             raise LoopError("the saved parent snapshot does not match lineage")
-        history = [
-            HistoryItem(record["candidate_id"], "previous attempt", record["decision_reason"],
-                        record["score"], record["accepted"])
-            for record in records[1:]
-        ]
+        history = [self._resume_history_item(record) for record in records[1:]]
         state = _State(
             parent_id=parent_id,
             parent_policy=policy_text(parent_dir),
@@ -313,9 +310,22 @@ class EvolutionLoop:
                                  for record in records) + 1
         return self._advance(state, max(next_record_number, self._next_number()))
 
+    def _resume_history_item(self, record: dict[str, Any]) -> HistoryItem:
+        description = "previous attempt"
+        folder = self.artifacts_dir / record["candidate_id"]
+        if record["artifact_hash"] and folder.is_dir():
+            if hash_directory(folder) != record["artifact_hash"]:
+                raise LoopError("a previous candidate snapshot does not match lineage")
+            description = validate_candidate(folder, self.config.proposal_rules.max_policy_bytes)["description"]
+        return HistoryItem(record["candidate_id"], description, record["decision_reason"],
+                           record["score"], record["accepted"])
+
     def _advance(self, state: _State, number: int) -> LoopSummary:
         stop = "max_generations"
         for _ in range(self.config.max_generations):
+            if self.config.stop_at_ceiling and state.parent_result.pass_rate == 1.0:
+                stop = "development_ceiling"
+                break
             reason = self._stop_reason(state)
             if reason:
                 stop = reason

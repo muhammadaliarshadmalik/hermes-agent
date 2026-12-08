@@ -62,10 +62,11 @@ Prime's fixture evaluator checks response contents. Use the standalone families
 for tasks whose workspace state needs validation.
 
 The lower-level `refine_procedure(..., resume=True)` API resumes an existing
-output directory. It requires the original body, active baseline, suite,
-repeat count, and evidence references from the original call. It verifies the
-accepted parent snapshot and uses its saved development evaluation. It preserves
-earlier promotion reports and keeps those reports out of variation feedback.
+development checkpoint created with `promote=False`. It requires the original
+body, active baseline, suite, repeat count, and evidence references from the
+original call. It verifies the accepted parent snapshot and uses its saved
+development evaluation. Once a run opens promotion, the same output directory
+cannot resume development. See the [follow-up report](procedural_effectiveness_followup.md).
 Prime uses a fresh output directory for each automatic or manual review.
 Use narrow Prime scopes because the pinned store versions guidance per scope.
 

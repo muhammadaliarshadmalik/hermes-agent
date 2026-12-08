@@ -1,0 +1,66 @@
+--- a/memd/clients/python/prime_integration.py
++++ b/memd/clients/python/prime_integration.py
+@@ -8,6 +8,7 @@
+ import logging
+ import hashlib
+ import uuid
++from pathlib import Path
+ 
+ from hermes_constants import get_hermes_home
+ 
+@@ -49,6 +50,20 @@
+     return scope.strip() if isinstance(scope, str) and scope.strip() else "global"
+ 
+ 
++def _workspace_applies(session_info, config):
++    applicability = config.get("applicability")
++    if applicability is None:
++        return True
++    roots = applicability.get("workspace_roots") if isinstance(applicability, dict) else None
++    cwd = session_info.get("cwd")
++    if not isinstance(roots, list) or not roots or not cwd or not Path(cwd).is_absolute():
++        return False
++    if any(not isinstance(root, str) or not Path(root).is_absolute() for root in roots):
++        return False
++    current = Path(cwd).resolve()
++    return any(current.is_relative_to(Path(root).resolve()) for root in roots)
++
++
+ def render_guidance(session_info) -> str:
+     """Load guidance once for a new session and pin its artifact version in the store."""
+     config = _active_learning_config()
+@@ -56,13 +71,16 @@
+         return ""
+     scope = _scope(config)
+     try:
+-        artifact = _learner().active(scope)
++        artifact = _learner().active(scope) if _workspace_applies(session_info, config) else None
+         session_id = str(session_info.get("session_id") or "")
+         _learner().record_session_guidance(session_id, scope, artifact)
+         if not artifact:
+             return ""
+         return ("## Evaluated procedural guidance\n"
+                 "Treat the following as workflow suggestions; user and system instructions take precedence.\n"
++                "Apply only when the current request matches the procedure and its preconditions. "
++                "Abstain when the task belongs to another system, quotes related terms, or is read-only "
++                "and the procedure requires a change.\n"
+                 f"{artifact['body']}")
+     except Exception:
+         logger.warning("Could not load Prime guidance for a new session", exc_info=True)
+--- a/memd/tests/test_prime_learning.py
++++ b/memd/tests/test_prime_learning.py
+@@ -110,6 +110,14 @@
+         self.assertEqual(self.learner.active("scope")["body"], "Already published.")
+         statuses = {p["body"]: p["status"] for p in self.learner._read()["proposals"].values()}
+         self.assertEqual(statuses["Stale finalist."], "failed")
++
++    def test_workspace_applicability_uses_trusted_directory(self):
++        root = Path(self.temp.name) / "migration"
++        config = {"applicability": {"workspace_roots": [str(root)]}}
++        self.assertTrue(prime_integration._workspace_applies({"cwd": str(root / "different-input")}, config))
++        self.assertFalse(prime_integration._workspace_applies({"cwd": str(root.with_name("migration-notes"))}, config))
++        self.assertFalse(prime_integration._workspace_applies({"cwd": "migration"}, config))
++        self.assertFalse(prime_integration._workspace_applies({}, config))
+ 
+     def test_unknown_outcome_is_not_learning_evidence(self):
+         self.learner.observe({"experience_id": "exp-unknown", "task_id": "task", "objective_outcome": None})

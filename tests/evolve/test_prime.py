@@ -5,7 +5,7 @@ import pytest
 
 from evolve.fakes import ScriptedModelClient
 from evolve.ledger import TokenLedger
-from evolve.prime import wrap_prime_generator
+from evolve.prime import publication_tasks, wrap_prime_generator
 from evolve.proposal import ProposalRules
 from evolve.variation import VariationAgent
 from evolve.versioning import unseal_snapshot
@@ -49,8 +49,41 @@ def test_prime_handoff_preserves_source_evidence(tmp_path, strategy, mode):
                     "hybrid": ["fixed", "generated-one"]}
         assert metadata["development_ids"] == expected[strategy]
         assert metadata["evidence_refs"] == ["experience-1"]
-        assert seen[-2:] == [("Use a transaction.", "promotion"), (refined, "promotion")]
+        if mode == "active":
+            assert seen[-3:] == [("Use a transaction.", "final"), (original["body"], "final"), (refined, "final")]
+        assert all(task != "promotion" for _, task in seen)
         assert "promotion" not in client.calls[0][1]
+    finally:
+        for candidate in tmp_path.glob("*/artifacts/candidate-*"):
+            unseal_snapshot(candidate)
+
+
+@pytest.mark.parametrize("failure", ["ceiling", "tie", "mandatory", "infrastructure"])
+def test_optional_refinement_preserves_original_for_common_validation(tmp_path, failure):
+    original = {"body": "Check state.\n", "evidence_refs": ["experience"]}
+    improved = "Check state and verify schema.\n"
+    common = publication_tasks([{"task_id": "independent"}], {
+        "promotion_tasks": [{"task_id": "mandatory"}], "publication_repeats": 1,
+    })
+    assert common[-1]["mandatory"]
+    config = {"mode": "active", "suite_version": "fallback", "repeats": 1, "generations": 1,
+              "development_tasks": [{"task_id": "development"}]}
+    client = ScriptedModelClient([json.dumps({"policy": improved, "description": "Verify schema"})])
+
+    def evaluate(body, task):
+        if task["task_id"] == "development":
+            return int(failure == "ceiling" or body == improved)
+        if body == improved and task.get("mandatory"):
+            if failure == "infrastructure":
+                raise RuntimeError("evaluator unavailable")
+            return int(failure != "mandatory")
+        return int(bool(body))
+
+    wrap = wrap_prime_generator(lambda *_: original, evaluate, common, config, tmp_path, "scope",
+                                 make_agent=lambda: VariationAgent(client, ProposalRules(), TokenLedger()))
+    try:
+        assert wrap([{"experience_id": "experience"}], None) is original
+        assert len(client.calls) == (0 if failure == "ceiling" else 1)
     finally:
         for candidate in tmp_path.glob("*/artifacts/candidate-*"):
             unseal_snapshot(candidate)

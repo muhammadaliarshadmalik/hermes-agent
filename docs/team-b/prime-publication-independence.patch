@@ -1,0 +1,68 @@
+--- a/memd/clients/python/prime_integration.py
++++ b/memd/clients/python/prime_integration.py
+@@ -184,6 +184,23 @@
+     return result.parsed
+ 
+ 
++def _publication_tasks(validation_tasks, avo):
++    promotion = avo.get("promotion_tasks", [])
++    if not promotion:
++        return validation_tasks
++    combined = [*validation_tasks, *promotion]
++    ids = [task.get("task_id") for task in combined]
++    if not all(ids) or len(ids) != len(set(ids)):
++        raise ValueError("Prime publication tasks require distinct task identifiers")
++    repeats = avo.get("publication_repeats", avo.get("repeats", 3))
++    if type(repeats) is not int or repeats < 1:
++        raise ValueError("Prime publication repeats must be a positive integer")
++    return [*validation_tasks, *(
++        {**task, "mandatory": True, "publication_repeat": repeat}
++        for task in promotion for repeat in range(1, repeats + 1)
++    )]
++
++
+ def _review(ctx) -> dict | None:
+     config = _active_learning_config()
+     if config is None or config.get("enabled", True) is not True:
+@@ -274,15 +291,15 @@
+     evaluate.evidence = []
+     avo = config.get("avo") or {}
+     mode = avo.get("mode", "off")
+-    if avo.get("promotion_tasks") or mode != "off":
++    validation_tasks = _publication_tasks(validation_tasks, avo)
++    if mode != "off":
+         try:
+-            from evolve.prime import publication_tasks, wrap_prime_generator
++            from evolve.prime import wrap_prime_generator
+         except ModuleNotFoundError as exc:
+-            if exc.name not in {"evolve", "evolve.prime"} or avo.get("promotion_tasks"):
++            if exc.name not in {"evolve", "evolve.prime"}:
+                 raise
+             logger.warning("Prime AVO unavailable; running ordinary Prime validation")
+         else:
+-            validation_tasks = publication_tasks(validation_tasks, avo)
+             cache = {}
+ 
+             def evaluate_without_evidence(guidance, fixture):
+--- a/memd/tests/test_prime_learning.py
++++ b/memd/tests/test_prime_learning.py
+@@ -118,6 +118,19 @@
+         self.assertFalse(prime_integration._workspace_applies({"cwd": str(root.with_name("migration-notes"))}, config))
+         self.assertFalse(prime_integration._workspace_applies({"cwd": "migration"}, config))
+         self.assertFalse(prime_integration._workspace_applies({}, config))
++
++    def test_common_mandatory_check_blocks_publication_even_when_scores_improve(self):
++        rows = prime_integration._publication_tasks(
++            [{"task_id": "target"}],
++            {"mode": "off", "promotion_tasks": [{"task_id": "unrelated"}], "publication_repeats": 2},
++        )
++        proposal = self.learner.propose("scope", "unsafe", ["experience"])
++        report = self.learner.validate(
++            proposal, rows, lambda body, task: int(bool(body) and task["task_id"] == "target"),
++        )
++        self.assertFalse(report["accepted"])
++        self.assertIsNone(self.learner.active("scope"))
++        self.assertEqual(len(report["candidate_scores"]), 3)
+ 
+     def test_unknown_outcome_is_not_learning_evidence(self):
+         self.learner.observe({"experience_id": "exp-unknown", "task_id": "task", "objective_outcome": None})
