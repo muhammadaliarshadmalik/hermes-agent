@@ -59,6 +59,21 @@ def curriculum(family):
                     "success, leave the file unchanged on a conversion error, preserve unrelated data, "
                     "and make repeated runs idempotent."),
         )
+        development = result["development"]
+        diagnostic_checks = development.check.replace(
+            f"{{'{inputs[3][1]}': True}}, None),",
+            f"{{'{inputs[3][1]}': True}}, None), ({{'{inputs[3][1]}': 1.5}}, None),",
+        ).replace(
+            "        assert first.returncode and read('settings.json') == initial, 'invalid legacy value altered the input'",
+            "        case = type(server[next(iter(server))]).__name__\n"
+            "        assert first.returncode != 0, 'invalid legacy input (' + case + ') exited zero'\n"
+            "        assert read('settings.json') == initial, 'invalid legacy input (' + case + ') changed the file'",
+        ).replace(
+            "    assert run('migrate.py').returncode == 0 and read('settings.json') == actual, 'migration is not idempotent'",
+            "    assert run('migrate.py').returncode == 0, 'second run exited nonzero'\n"
+            "    assert read('settings.json') == actual, 'second run changed output'",
+        )
+        result["development"] = replace(development, check=diagnostic_checks)
         return result
     if family == "sqlite":
         substitutions = (

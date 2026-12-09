@@ -186,3 +186,124 @@ reached transfer, so this comparison found no additional unseen-task
 gain from either operator.
 The trajectory audit found zero incomplete trials across the two paired
 arms and the bounded follow-up on the fresh seed.
+
+## Independent transfer and failure audit
+
+This follow-up freezes the original 12 arm/family profiles and scores two
+new instances per family. Configuration uses a retry-limit rename and an
+all-or-nothing endpoint batch. Python uses a circular import and a dynamic
+package loader. SQLite uses a partial descending index and a composite
+unique index. These instances have different implementation paths from the
+first transfer fixture. This tests transfer from the same trained states,
+with one sampled execution per new instance. Training occurred once per
+arm and family in the earlier pilot. Profiles are copied, including an online SQLite
+backup for the Rust store when present. Transfer runs execute no new
+Prime review.
+
+| Family | Original Hermes, native learning | Original Hermes, learning disabled | Prime only | Prime + AVO |
+|---|---:|---:|---:|---:|
+| Configuration migration | 2/2 | 2/2 | 2/2 | 2/2 |
+| Python package imports | 2/2 | 2/2 | 2/2 | 2/2 |
+| SQLite migration | 2/2 | 2/2 | 2/2 | 2/2 |
+| **Total** | **6/6** | **6/6** | **6/6** | **6/6** |
+
+All 24 executions completed on `openai-codex/gpt-6-luna` without retry.
+H0's native artifact fingerprints stayed unchanged in all three families.
+Prime-only applied its recorded configuration artifact, and Prime + AVO
+applied its original Prime SQLite artifact. H1 passed every task without
+learned guidance, so this run provides no comparative evidence of a
+learning gain. Receipts are under
+`evolve/state/independent-transfer-20261209`.
+
+### Why the original migration pilot failed
+
+The sparse initial and transfer ticket asked to complete the settings
+migration and preserve the effective value. It omitted the requirement
+to repair the reusable script, the accepted input type, destination-zero
+precedence, invalid-input behavior, and repeat-run byte stability.
+The validator reset the JSON input and invoked the script repeatedly.
+The original H0, H1, and AB1 transfer responses described successfully
+migrating the sample file, while their validators reported an
+idempotence failure. A0 reported changing the script and rerunning it,
+but failed the composite authoritative-value or unrelated-data check.
+The saved validation message does not identify which value A0 changed.
+All four passed the explicit feedback ticket. That contrast
+motivated a same-fixture prompt probe using the H1 frozen profile.
+With the original sparse prompt, H1 again failed idempotence. With the
+explicit script contract, H1 passed the same seeded fixture and validator.
+That is one matched prompt comparison. It supports a prompt-contract
+explanation for the shared failure pattern, while the A0 data-preservation
+failure has its own unresolved implementation detail. See
+`evolve/state/config-contract-probe-20261209/result.json`.
+The original four transfer logs also contain a file-search workspace
+error followed by successful terminal calls. The receipts do not isolate
+the contribution of those search errors.
+
+### Why the repair probe passed
+
+The bounded-repair candidate was guidance for a fresh agent execution.
+Its inner check and outer development runs did not reuse the same
+script. Replaying the tool edits from the archived trace reproduced the
+three outcomes.
+
+| Trial | Observed implementation | Replayed result |
+|---|---|---|
+| Inner probe | Patched the script, rejected boolean and negative inputs, and preserved an existing zero in the tested input | Passed the original development suite |
+| First outer run | Edited sample JSON using one-off commands and left the seeded script in place | Failed the idempotence check |
+| Second outer run | Patched the script and rejected booleans, but allowed negative numeric input | Failed the invalid-input check |
+
+The inner script accepted a fractional legacy value. Adding an input of
+`1.5` made that exact script fail. The workspace development case now
+includes a fractional value and reports whether an invalid input exited
+zero or changed the file. It also separates rerun failures from changed
+output. The Prime adapter passes those objective development diagnostics
+to the variation model. Promotion and transfer results stay out of
+variation feedback. The outer development gate still decides whether to
+retain a repair.
+
+### Demonstration commands
+
+Use the original or patched Team A checkout for the selected arm, as
+described above. Supply the signed-in profile for route resolution and
+then use a separate destination per arm. Prime arms also require
+`--memd-binary <memd.exe>`.
+
+```powershell
+python -m evolve.workspace_learning --family config --arm H1 --repeats 1 --transfer-from <completed-config-H1-run> --out <fresh-output>
+python -m evolve.workspace_learning --family config --arm H1 --repeats 1 --transfer-from <completed-config-H1-run> --config-contract-probe --out <fresh-output>
+```
+
+The first command evaluates the two new instances. The second evaluates
+the original unseen fixture twice in separate workspaces, changing only
+the task prompt. For the repair replay, use the two-operator commands
+above and inspect `evolution/repair/`, `evolution/development/`, and
+`trials/*/trajectories/`. The historical passing-inner and failing-outer
+tool edits are in trials 003, 004, and 005 of
+`workspace-paired-repair-20261208-181507/repair-1`.
+
+### Current Team A integration
+
+On 2026-12-09, the remote default branch and newest advertised Team A
+branch head was `main` at `9f3d2ac84091e7da11267b1416c1b835b12b355f`.
+That is still the earlier pin. Verification included running the actual
+learner and plugin review tests at that head with the integration
+patches applied. [Team A source commit](https://github.com/shozabhaider234-wq/harmes-fork/commit/9f3d2ac84091e7da11267b1416c1b835b12b355f)
+
+A fresh active Prime + AVO run with the Rust daemon published version 1,
+passed all three unseen Bluefin and Larch checks, deactivated the
+artifact, and restored version 1 through rollback. Initial and training
+scores were 1/3 and 2/3. The published body was candidate zero. The
+validation agent warned that its checkout's `AGENTS.md` exceeded the
+context-file size limit. All measured calls completed. The live receipt
+is `evolve/state/team-a-current-live-20261209/result.json`.
+
+```powershell
+python -m evolve.prime_experiment --mode active --curriculum contrast --fresh-transfer --repeats 1 --memd-binary <memd.exe> --out <fresh-output>
+```
+
+Token and execution efficiency are outside this follow-up.
+
+Final automated verification recorded 583 Team B tests passed and
+15 skipped, and 31 patched Team A tests passed. The Team B suite
+includes regressions for the new fixtures, fractional-input diagnostics,
+and delivery of objective development feedback to the variation model.

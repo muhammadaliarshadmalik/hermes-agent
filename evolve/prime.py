@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 def _verdict(evaluate: Callable, fixture: dict, body: str) -> FixtureVerdict:
     score = evaluate(body, fixture)
+    if isinstance(score, FixtureVerdict):
+        return score
     if score not in (0, 1):
         raise ValueError("Prime objective checks must yield a binary score")
     return FixtureVerdict(score == 1, fixture.get("development_diagnostic"))

@@ -2,10 +2,12 @@
 
 import argparse
 from contextlib import chdir, nullcontext
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import tempfile
 from unittest.mock import patch
@@ -15,6 +17,7 @@ from bench.tasks.validators import validate_task
 from evolve.daemon_restart import _daemon, _identity
 from evolve.live import HermesModelClient, configured_route
 from evolve.prime import publication_tasks, wrap_prime_generator
+from evolve.procedural import FixtureVerdict
 from evolve.workspace_curriculum import curriculum
 from utils import atomic_write_text
 
@@ -49,7 +52,9 @@ class WorkspaceRun:
         _write(self.home.parent / "result.json", self.receipt)
 
     def trial(self, stage, repeat, guidance="", *, review=False):
-        task = self.tasks[stage]
+        return self.run_task(self.tasks[stage], stage, repeat, guidance, review)
+
+    def run_task(self, task, stage, repeat, guidance="", review=False):
         with tempfile.TemporaryDirectory(prefix="workspace-learning-") as temp:
             workspace = prepare_workspace(task, Path(temp) / "work")
             with chdir(workspace), patch.dict(os.environ, {"TERMINAL_CWD": str(workspace)}):
@@ -136,6 +141,8 @@ class WorkspaceRun:
             for _ in range(2):
                 row = self.trial(fixture["stage"], fixture.get("publication_repeat", 1), body, review=True)
                 if row["completed"]:
+                    if fixture["stage"] == "development":
+                        return FixtureVerdict(row["passed"], row["failure"])
                     return int(row["passed"])
             raise RuntimeError("workspace evidence is incomplete")
 
@@ -194,23 +201,61 @@ class WorkspaceRun:
                 for pattern in ("memories/*.md", "skills/**/SKILL.md")
                 for path in sorted(self.home.glob(pattern)) if path.is_file()}
 
+    def transfer(self, source):
+        from evolve.workspace_transfer import TRANSFER
+
+        self.receipt["frozen_source"] = str(source)
+        tasks = TRANSFER[self.args.family]
+        if self.args.config_contract_probe:
+            sparse = self.tasks["future"]
+            explicit = replace(
+                sparse, task_id=f"{sparse.task_id}-explicit",
+                prompt=sparse.prompt + " Repair the reusable migrate.py script. An existing target "
+                "wins, including zero. Multiply nonnegative integer hours by 60, reject invalid "
+                "legacy values without writing, remove the legacy key on success, and make a "
+                "second run succeed without changing the file.",
+            )
+            tasks = (sparse, explicit)
+        self.receipt["active"] = _identity(self.learner.active(self.args.family)) if self.prime else None
+        before = self.native_artifacts() if self.native else None
+        for task in tasks:
+            for attempt in range(1, 3):
+                if self.run_task(task, "future", attempt)["completed"]:
+                    break
+        if self.native:
+            self.receipt["native_artifacts_unchanged"] = before == self.native_artifacts()
+        self.receipt["completed"] = all(
+            any(row["task"] == task.task_id and row["completed"] for row in self.rows)
+            for task in tasks
+        )
+        self.save()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=("H0", "H1", "A0", "AB1"), required=True)
     parser.add_argument("--family", choices=("config", "python", "sqlite"), required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--repeats", type=int, help="defaults to 3 for training runs and 1 for frozen transfer")
     parser.add_argument("--memd-binary", type=Path)
     resume = parser.add_mutually_exclusive_group()
     resume.add_argument("--resume-review", action="store_true")
     resume.add_argument("--resume-future", action="store_true")
+    resume.add_argument("--transfer-from", type=Path)
+    parser.add_argument("--config-contract-probe", action="store_true",
+                        help="compare the original migration ticket against its explicit contract")
     args = parser.parse_args()
+    if args.repeats is None:
+        args.repeats = 1 if args.transfer_from else 3
     prime = args.arm in {"A0", "AB1"}
     if args.repeats < 1 or prime != bool(args.memd_binary):
         parser.error("positive repeats and the Rust binary for Prime arms are required")
     if args.resume_review and not prime:
         parser.error("--resume-review requires a Prime arm")
+    if args.config_contract_probe and (not args.transfer_from or args.family != "config"):
+        parser.error("--config-contract-probe requires configuration transfer from a frozen profile")
+    if args.transfer_from and args.repeats != 1:
+        parser.error("frozen transfer runs one execution per independent instance")
     provider, model = configured_route()
     if (provider, model) != ("openai-codex", "gpt-6-luna"):
         parser.error("configure openai-codex / gpt-6-luna")
@@ -225,7 +270,29 @@ def main():
         parser.error("Hermes Codex OAuth did not resolve")
     runtime["model"] = model
     home = args.out.resolve() / "home"
-    if not (args.resume_review or args.resume_future):
+    if args.transfer_from:
+        source = args.transfer_from.resolve()
+        saved = json.loads((source / "result.json").read_text(encoding="utf-8"))
+        if (saved["arm"], saved["family"], saved["provider"], saved["model"]) != (
+            args.arm, args.family, provider, model,
+        ) or not saved.get("completed"):
+            parser.error("transfer requires a matching completed source run")
+        home.mkdir(parents=True)
+        shutil.copyfile(source / "home/config.yaml", home / "config.yaml")
+        for directory in ("skills", "memories", "learning", "plugins"):
+            origin = source / "home" / directory
+            if origin.is_dir():
+                shutil.copytree(origin, home / directory, ignore=shutil.ignore_patterns("__pycache__"))
+        db = source / "home/memd.sqlite"
+        if prime and db.is_file():
+            import sqlite3
+            from contextlib import closing
+
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as original, closing(
+                sqlite3.connect(home / "memd.sqlite")
+            ) as copied:
+                original.backup(copied)
+    elif not (args.resume_review or args.resume_future):
         _prepare_home(home, provider, model, "off" if prime else "native", args.repeats, 2)
     daemon = nullcontext()
     if prime:
@@ -246,7 +313,11 @@ def main():
     ), patch.dict(TOOLSETS, {"workspace-learning-skill-read": {
         "tools": ["skills_list", "skill_view"], "includes": [],
     }}):
-        WorkspaceRun(args, home, runtime, curriculum(args.family)).run()
+        run = WorkspaceRun(args, home, runtime, curriculum(args.family))
+        if args.transfer_from:
+            run.transfer(args.transfer_from.resolve())
+        else:
+            run.run()
 
 
 if __name__ == "__main__":

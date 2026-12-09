@@ -6,6 +6,7 @@ import pytest
 from evolve.fakes import ScriptedModelClient
 from evolve.ledger import TokenLedger
 from evolve.prime import publication_tasks, wrap_prime_generator
+from evolve.procedural import FixtureVerdict
 from evolve.proposal import ProposalRules
 from evolve.variation import VariationAgent
 from evolve.versioning import unseal_snapshot
@@ -23,7 +24,9 @@ def test_prime_handoff_preserves_source_evidence(tmp_path, strategy, mode):
 
     def evaluate(body, fixture):
         seen.append((body, fixture["task_id"]))
-        return int(body == refined)
+        if fixture["task_id"] == "final":
+            return int(body == refined)
+        return FixtureVerdict(body == refined, "Existing rows changed during migration.")
 
     client = ScriptedModelClient([json.dumps({"policy": refined, "description": "Verify rows"})])
     agent = VariationAgent(client, ProposalRules(), TokenLedger())
@@ -53,6 +56,7 @@ def test_prime_handoff_preserves_source_evidence(tmp_path, strategy, mode):
             assert seen[-3:] == [("Use a transaction.", "final"), (original["body"], "final"), (refined, "final")]
         assert all(task != "promotion" for _, task in seen)
         assert "promotion" not in client.calls[0][1]
+        assert "Existing rows changed during migration." in client.calls[0][1]
     finally:
         for candidate in tmp_path.glob("*/artifacts/candidate-*"):
             unseal_snapshot(candidate)

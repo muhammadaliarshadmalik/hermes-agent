@@ -9,6 +9,7 @@ from bench.tasks.procedural_discrimination import CASES
 from bench.tasks.validators import validate_task
 from evolve.workspace_curriculum import config_variant, curriculum
 from evolve.workspace_refinement import _seed_trials
+from evolve.workspace_transfer import TRANSFER
 
 
 SOLUTIONS = {
@@ -79,6 +80,30 @@ def test_frozen_seed_evidence_replays_only_completed_exact_matches(tmp_path):
     assert [row["outcome"] for row in selected] == ["passed", "failed"]
     with pytest.raises(ValueError, match="different workspace or model"):
         _seed_trials(source, ("config", "openai-codex", "another-model"), task, "original")
+
+
+@pytest.mark.parametrize("family", TRANSFER)
+def test_independent_transfer_cases_detect_seeded_defects(family, tmp_path):
+    tasks = TRANSFER[family]
+    assert len({task.task_id for task in tasks}) == 2
+    for task in tasks:
+        result = validate_task(task, prepare_workspace(task, tmp_path / task.task_id))
+        assert not result.passed
+        assert result.reason.startswith("AssertionError:"), result.reason
+
+
+def test_config_development_feedback_identifies_invalid_type(tmp_path):
+    task = curriculum("config")["development"]
+    workspace = prepare_workspace(task, tmp_path / "migration")
+    _, fixed = SOLUTIONS["config"]
+    fixed = fixed.replace("timeout_ms", "delay_ms").replace("timeout", "delay_seconds").replace("'server'", "'worker'")
+    (workspace / "migrate.py").write_text(fixed, encoding="utf-8")
+    assert validate_task(task, workspace).passed
+    permissive = fixed.replace("type(legacy) is not int", "type(legacy) not in (int, float)")
+    (workspace / "migrate.py").write_text(permissive, encoding="utf-8")
+    result = validate_task(task, workspace)
+    assert not result.passed
+    assert result.reason == "AssertionError: invalid legacy input (float) exited zero"
 
 
 @pytest.mark.parametrize(("phase", "section", "legacy", "target", "multiplier"), [
