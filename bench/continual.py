@@ -25,6 +25,11 @@ def _write(path, value):
     path.write_text(json.dumps(value, indent=2, default=str) + "\n", encoding="utf-8")
 
 
+def training_trials(repeats):
+    """Return independently labeled training cases for each configured repeat."""
+    return tuple((case, repeat) for repeat in range(1, repeats + 1) for case in TRAINING)
+
+
 def _configure(home, args):
     from bench.tasks.procedural_promotion import PROMOTION
 
@@ -181,8 +186,8 @@ class Experiment:
             for case in INITIAL:
                 self._case(case, "initial", repeat)
         if self.args.configuration != "B0" and not self.args.frozen_from:
-            for case in TRAINING:
-                self._case(case, "training", 1, command)
+            for case, repeat in training_trials(self.args.repeat):
+                self._case(case, "training", repeat, command)
         if self.prime:
             source = self.home / "learning"
             try:

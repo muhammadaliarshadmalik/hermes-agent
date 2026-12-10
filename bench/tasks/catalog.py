@@ -1,4 +1,4 @@
-"""Benchmark task catalog: 12 train tasks. Held-out tasks live in bench/tasks/heldout.py
+"""Benchmark task catalogs. Held-out tasks live in bench/tasks/heldout.py
 and are only loaded when HERMES_BENCH_ALLOW_HELDOUT=1 (sealed from the variation agent)."""
 from __future__ import annotations
 
@@ -11,6 +11,13 @@ from typing import Callable, Dict, List, Optional
 
 HELDOUT_ENV = "HERMES_BENCH_ALLOW_HELDOUT"
 _CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+TRAIN_SUITES = ("classic", "workflow")
+
+
+def train_manifest_path(suite: str) -> Path:
+    if suite not in TRAIN_SUITES:
+        raise ValueError(f"unknown training suite: {suite!r}")
+    return _CONFIG_DIR / ("train_manifest.json" if suite == "classic" else "train_workflow_manifest.json")
 
 
 @dataclass(frozen=True)
@@ -427,13 +434,12 @@ def heldout_allowed() -> bool:
     return os.environ.get(HELDOUT_ENV) == "1"
 
 
-def _manifest_ids(split: str) -> list[str]:
-    with open(_CONFIG_DIR / f"{split}_manifest.json", encoding="utf-8") as f:
-        return list(json.load(f)["task_ids"])
-
-
-def _all_for_split(split: str) -> dict[str, Task]:
+def _all_for_split(split: str, suite: str) -> dict[str, Task]:
     if split == "train":
+        if suite == "workflow":
+            from bench.tasks.workflow import WORKFLOW
+
+            return {task.task_id: task for task in WORKFLOW}
         return {t.task_id: t for t in TRAIN}
     if split == "heldout":
         if not heldout_allowed():
@@ -443,19 +449,22 @@ def _all_for_split(split: str) -> dict[str, Task]:
     raise ValueError(f"unknown split: {split!r}")
 
 
-def list_tasks_for_split(split: str) -> list[Task]:
+def list_tasks_for_split(split: str, *, suite: str = "classic") -> list[Task]:
     """Tasks in manifest order. Raises PermissionError for heldout unless the env gate is set.
     Raises ValueError if the catalog and the manifest disagree."""
-    by_id = _all_for_split(split)
-    ids = _manifest_ids(split)
+    if split != "train" and suite != "classic":
+        raise ValueError("training suite selection is only valid for the train split")
+    manifest = train_manifest_path(suite) if split == "train" else _CONFIG_DIR / "heldout_manifest.json"
+    by_id = _all_for_split(split, suite)
+    ids = json.loads(manifest.read_text(encoding="utf-8"))["task_ids"]
     if sorted(ids) != sorted(by_id):
         raise ValueError(f"{split} manifest and catalog differ: {sorted(set(ids) ^ set(by_id))}")
     return [by_id[i] for i in ids]
 
 
-def get_task(task_id: str) -> Task:
+def get_task(task_id: str, *, suite: str = "classic") -> Task:
     split = "heldout" if task_id.startswith("heldout-") else "train"
-    by_id = _all_for_split(split)
+    by_id = _all_for_split(split, suite)
     if task_id not in by_id:
         raise KeyError(task_id)
     return by_id[task_id]

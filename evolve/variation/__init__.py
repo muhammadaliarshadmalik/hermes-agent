@@ -42,7 +42,7 @@ class ProposalOutcome:
     error: str | None = None
 
 
-def build_feedback(result: EvaluationResult) -> str:
+def build_feedback(result: EvaluationResult, *, iteration_budget: int | None = None) -> str:
     """Summarize only train runs; passing tasks are omitted unless not all repeats passed."""
     if result.split != "train":
         raise HeldoutLeak("variation feedback must come from the train split")
@@ -55,6 +55,10 @@ def build_feedback(result: EvaluationResult) -> str:
         if passes == len(runs):
             continue
         lines.append(f"{task_id}: passed {passes}/{len(runs)} repeats")
+        if iteration_budget is not None:
+            exhausted = sum(not run.passed and run.steps >= iteration_budget for run in runs)
+            if exhausted:
+                lines.append(f"  - {exhausted} failed trial(s) used all {iteration_budget} agent iterations")
         reasons = []
         for run in runs:
             if run.passed:
@@ -74,11 +78,12 @@ class VariationAgent:
     """Ask a text-only ModelClient for one full replacement policy and its description."""
 
     def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger,
-                 *, procedure_scope: str | None = None) -> None:
+                 *, procedure_scope: str | None = None, iteration_budget: int | None = None) -> None:
         self.client = client
         self.rules = rules
         self.ledger = ledger
         self.procedure_scope = procedure_scope
+        self.iteration_budget = iteration_budget
 
     def _prompt(
         self,
@@ -87,7 +92,7 @@ class VariationAgent:
         result: EvaluationResult,
         history: list[HistoryItem],
     ) -> tuple[str, str]:
-        feedback = build_feedback(result)
+        feedback = build_feedback(result, iteration_budget=self.iteration_budget)
         attempts = history[-5:]
         history_text = "\n".join(
             f"{item.candidate_id}: {item.description} -> {item.decision_reason}; "
@@ -105,6 +110,9 @@ class VariationAgent:
         if self.procedure_scope is not None:
             system += (" Refine only the supplied procedure. Preserve its applicability and "
                        "improve prerequisites, ordering, verification, recovery or boundary cases.")
+        elif self.iteration_budget is not None:
+            system += (" When failed trials used the iteration budget, consider how the agent can complete "
+                       "all deliverables and verification with fewer sequential tool rounds.")
         user = (
             f"Candidate id: {candidate_id}\n\nCurrent complete policy:\n{current_policy}\n"
             f"\nTRAIN failure feedback only:\n{feedback}\n\nLast attempts:\n{history_text}\n"

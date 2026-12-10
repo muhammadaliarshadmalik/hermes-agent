@@ -101,6 +101,10 @@ def test_reuses_only_matching_complete_training_baseline(tmp_path):
 
     with pytest.raises(ValueError, match="model"):
         load_baseline(tmp_path, candidate, **{**settings, "model": "different"})
+    with pytest.raises(ValueError, match="train_suite"):
+        load_baseline(tmp_path, candidate, **settings, train_suite="workflow")
+    with pytest.raises(ValueError, match="workers"):
+        load_baseline(tmp_path, candidate, **settings, workers=3)
     (tmp_path / "reports" / f"{task_ids[0]}__r1.json").unlink()
     with pytest.raises(ValueError, match="every training task"):
         load_baseline(tmp_path, candidate, **settings)

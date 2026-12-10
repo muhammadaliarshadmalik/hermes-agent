@@ -22,6 +22,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -159,11 +161,18 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
 
     # Isolated HERMES_HOME per task: never reads or writes the user's ~/.hermes.
     prev_home = os.environ.get("HERMES_HOME")
+    prev_terminal_cwd = os.environ.get("TERMINAL_CWD")
+    prev_session_key = os.environ.get("HERMES_SESSION_KEY")
     prev_cwd = Path.cwd()
     isolated_home = tempfile.mkdtemp(prefix="benchhome_")
     os.environ["HERMES_HOME"] = isolated_home
+    # AIAgent's explicit cwd pins the coding runtime, but file tools resolve their
+    # relative paths through TERMINAL_CWD. Bind both surfaces to the disposable task.
+    os.environ["TERMINAL_CWD"] = str(ws)
     os.chdir(ws)
     agent = None
+    session_id = None
+    previous_session_cwd = None
     try:
         from run_agent import AIAgent  # bootstrap inside the isolated home
 
@@ -181,6 +190,13 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
         if temperature is not None:
             kwargs["request_overrides"] = {"temperature": temperature}
         agent = AIAgent(**kwargs)
+        # File and terminal tools resolve through the session key, not AIAgent.cwd.
+        from tools.terminal_tool import clear_session_cwd, get_session_cwd, record_session_cwd
+
+        session_id = str(getattr(agent, "session_id", "") or "default")
+        previous_session_cwd = get_session_cwd(session_id)
+        record_session_cwd(session_id, str(ws))
+        os.environ["HERMES_SESSION_KEY"] = session_id
         result = agent.run_conversation(task.prompt)
         resolved_provider = getattr(agent, "provider", provider)
         resolved_model = getattr(agent, "model", model)
@@ -200,11 +216,25 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
             if agent is not None:
                 agent.close()
         finally:
+            if session_id is not None:
+                from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+                clear_session_cwd(session_id)
+                if previous_session_cwd is not None:
+                    record_session_cwd(session_id, previous_session_cwd)
+            if prev_session_key is None:
+                os.environ.pop("HERMES_SESSION_KEY", None)
+            else:
+                os.environ["HERMES_SESSION_KEY"] = prev_session_key
             os.chdir(prev_cwd)
             if prev_home is None:
                 os.environ.pop("HERMES_HOME", None)
             else:
                 os.environ["HERMES_HOME"] = prev_home
+            if prev_terminal_cwd is None:
+                os.environ.pop("TERMINAL_CWD", None)
+            else:
+                os.environ["TERMINAL_CWD"] = prev_terminal_cwd
             shutil.rmtree(isolated_home, ignore_errors=True)
 
 
@@ -252,16 +282,21 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
     return report
 
 
+def _run_repeat(index: int, *, tasks: list[Task], total: int, seed: int, run_one):
+    report_repeat = None if total == 1 else index
+    return [run_one(task, repeat=report_repeat, seed=seed + index - 1) for task in tasks]
+
+
 def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
               out: Optional[Path | str], timeout: float, max_steps: int,
               model: Optional[str], provider: Optional[str], mock: bool,
               task_ids: Optional[list[str]] = None,
-              temperature: Optional[float] = None) -> dict[str, Any]:
+              temperature: Optional[float] = None, train_suite: str = "classic", workers: int = 1) -> dict[str, Any]:
     """Run every task of `split` (or only `task_ids`) `repeat` times.
 
     Raises PermissionError for sealed heldout, UnknownTaskError for ids not in the split.
     """
-    tasks = list_tasks_for_split(split)  # enforces the held-out gate
+    tasks = list_tasks_for_split(split, suite=train_suite)  # enforces the held-out gate
     if task_ids:
         wanted = list(dict.fromkeys(task_ids))
         known = {t.task_id for t in tasks}
@@ -275,14 +310,18 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
     out_dir = Path(out) if out else REPO_ROOT / "bench" / "runs" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     started = _utc_now()
-    per_repeat: list[list[dict[str, Any]]] = []
-    for r in range(1, repeat + 1):
-        rep = None if repeat == 1 else r
-        per_repeat.append([
-            run_task(t, bundle, run_id=run_id, out_dir=out_dir, repeat=rep, seed=seed + r - 1,
-                     timeout=timeout, max_steps=max_steps, model=model, provider=provider, mock=mock,
-                     temperature=temperature)
-            for t in tasks])
+    run_one = partial(run_task, bundle=bundle, run_id=run_id, out_dir=out_dir, timeout=timeout,
+                      max_steps=max_steps, model=model, provider=provider, mock=mock, temperature=temperature)
+    run_repeat = partial(_run_repeat, tasks=tasks, total=repeat, seed=seed, run_one=run_one)
+    indices = range(1, repeat + 1)
+    if workers > 1 and repeat > 1:
+        # Live trials bind process-wide cwd and home, so repeats need separate processes.
+        # The agent can leave service threads running after sending a repeat's results.
+        # Pool's context manager terminates the finished workers before returning.
+        with get_context("spawn").Pool(processes=min(repeat, workers)) as pool:
+            per_repeat = pool.map(run_repeat, indices)
+    else:
+        per_repeat = [run_repeat(index) for index in indices]
     error_or_timeout = sum(1 for rs in per_repeat for r in rs if r["outcome"] in ("error", "timeout"))
     summary = {
         "run_id": run_id, "candidate_id": bundle.candidate_id, "parent_id": bundle.parent_id,
@@ -294,6 +333,8 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         "python": sys.version.split()[0], "platform": platform.platform(),
         "pinned_commit": load_baseline_config().get("pinned_commit"),
         "task_ids": [t.task_id for t in tasks],
+        "train_suite": train_suite if split == "train" else None,
+        "workers": min(repeat, workers),
         "partial": bool(task_ids),
         "error_or_timeout": error_or_timeout,
         "aggregate": aggregate(per_repeat),

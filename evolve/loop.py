@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from evolve.acceptance import AcceptanceParams, decide
+from evolve.acceptance import AcceptanceParams, decide, required_gain
 from evolve.candidate import (
     create_child_candidate,
     normalize_policy_text,
@@ -167,8 +167,11 @@ class EvolutionLoop:
         return f"diffs/{child_id}.patch"
 
     def _stop_reason(self, state: _State) -> str | None:
-        if self.config.stop_at_ceiling and state.parent_result.total_passes == state.parent_result.n_runs:
-            return "development_ceiling"
+        if self.config.stop_at_ceiling:
+            result = state.parent_result
+            headroom = result.n_runs - result.total_passes
+            if headroom < required_gain(self.config.acceptance.min_gain_tasks, result.repeats()):
+                return "development_ceiling"
         limit = self.config.max_consecutive_rejections
         if limit is not None and state.consecutive_rejections >= limit:
             return "max_consecutive_rejections"

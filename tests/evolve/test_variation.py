@@ -34,6 +34,18 @@ def test_agent_sends_policy_train_failures_and_recent_attempts_only():
     assert ledger.learning_tokens("candidate-002") == 150
 
 
+def test_general_policy_feedback_identifies_trials_that_used_the_iteration_budget():
+    client = ScriptedModelClient([json.dumps({"policy": "- Plan tool rounds\n", "description": "Plan work"})])
+    agent = VariationAgent(client, ProposalRules(), TokenLedger(), iteration_budget=3)
+
+    agent.propose("candidate-001", "- Old policy\n", result(), [])
+
+    system, user = client.calls[0]
+    assert "fewer sequential tool rounds" in system
+    assert user.count("used all 3 agent iterations") == 1
+    assert "train-002-y: passed 0/1 repeats\n  - 1 failed trial(s) used all 3 agent iterations" in user
+
+
 def test_agent_refuses_heldout_or_partial_feedback_before_calling_model():
     client = ScriptedModelClient(["{}"])
     agent = VariationAgent(client, ProposalRules(), TokenLedger())

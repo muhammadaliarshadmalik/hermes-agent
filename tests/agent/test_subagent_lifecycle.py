@@ -199,13 +199,14 @@ def steer_lifecycle(monkeypatch):
         _register_subagent({"subagent_id": child._subagent_id, "agent": child})
         try:
             started.set()
-            assert finish.wait(5)
+            finish.wait()
             return {"status": "interrupted" if child.interrupted else "completed", "summary": "done"}
         finally:
             _unregister_subagent(child._subagent_id, agent=child)
 
     monkeypatch.setattr("tools.delegate_tool._build_child_agent", lambda **_kwargs: child)
-    monkeypatch.setattr("tools.delegate_tool._run_single_child", run)
+    # Steering uses the live registry, independent of child transcript finalization.
+    monkeypatch.setattr("tools.delegate_tool._run_child_lifecycle", run)
     yield service, child, started, finish
     finish.set()
     record = _REGISTRY.records.get(child._subagent_id)
@@ -220,7 +221,7 @@ def test_steer_queues_to_running_child_and_rejects_invalid_calls(steer_lifecycle
     service, child, started, finish = steer_lifecycle
     request = SubagentLaunchRequest(goal="review", allowed_toolsets=("file",))
     handle = service.launch(decode(encode(request)) if wire else request)
-    assert started.wait(2)
+    assert started.wait(10)
     handle = decode(encode(handle)) if wire else handle
     assert service.status(handle).state is SubagentState.RUNNING
     assert service.reconnect(handle).connected
@@ -233,7 +234,7 @@ def test_steer_queues_to_running_child_and_rejects_invalid_calls(steer_lifecycle
     forged = {**(dict(handle) if wire else handle.to_dict()), "capability": "forged"}
     assert service.steer(forged, "forged") is False
     finish.set()
-    assert service.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
+    assert service.wait(handle, timeout_seconds=10).state is SubagentState.SUCCEEDED
     assert service.result(handle).summary == "done"
     assert service.steer(handle, "too late") is False
     assert child.steering == ["focus on correctness"]

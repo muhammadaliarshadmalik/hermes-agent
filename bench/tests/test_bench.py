@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -157,16 +158,24 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
             seen["HERMES_HOME"] = os.environ.get("HERMES_HOME")
             seen["policy"] = kw["ephemeral_system_prompt"]
             seen["cwd"] = Path.cwd()
+            self.session_id = "benchmark-session"
             self.session_total_tokens = 11
 
         def run_conversation(self, prompt):
+            from tools.file_tools_paths import _resolve_base_dir
+
+            seen["session_key"] = os.environ.get("HERMES_SESSION_KEY")
+            seen["file_root"] = _resolve_base_dir(self.session_id)
             return {"messages": [], "completed": True, "api_calls": 2, "final_response": "ok"}
 
         def close(self):
             pass
 
-    monkeypatch.setattr("run_agent.AIAgent", FakeAgent, raising=False)
+    monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
     monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / "prior-cwd"))
+    monkeypatch.setenv("HERMES_SESSION_KEY", "prior-session")
     task = get_task("train-001-fix-off-by-one")
     bundle = Bundle("candidate-t", None, "# p\n", "deadbeef", tmp_path)
     traj = TrajectoryWriter(tmp_path / "t.jsonl")
@@ -178,8 +187,15 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
     assert usage["tokens"] == 11 and usage["steps"] == 2
     assert seen["policy"] == bundle.policy_text
     assert seen["cwd"] == tmp_path
+    assert seen["session_key"] == "benchmark-session"
+    assert seen["file_root"] == tmp_path
     assert seen["HERMES_HOME"] and "benchhome_" in seen["HERMES_HOME"]
     assert "HERMES_HOME" not in os.environ
+    assert os.environ["TERMINAL_CWD"] == str(tmp_path / "prior-cwd")
+    assert os.environ["HERMES_SESSION_KEY"] == "prior-session"
+    from tools.terminal_tool import get_session_cwd
+
+    assert get_session_cwd("benchmark-session") is None
 
 
 def test_live_agent_resolves_credentials_before_isolating_home(monkeypatch, tmp_path):
@@ -206,7 +222,7 @@ def test_live_agent_resolves_credentials_before_isolating_home(monkeypatch, tmp_
             pass
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
-    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "user-home"))
     task = get_task("train-001-fix-off-by-one")
     bundle = Bundle("candidate-000", None, "policy text", "hash", tmp_path)
@@ -227,6 +243,23 @@ def test_task_id_runs_only_that_task(tmp_path):
     assert names == ["train-008-semver-sorter__r1.json", "train-008-semver-sorter__r2.json"]
     s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert s["task_ids"] == ["train-008-semver-sorter"] and s["partial"] is True
+
+
+def test_workflow_suite_runs_as_full_training_split(tmp_path):
+    out = tmp_path / "workflow"
+    result = _cli("run", "--candidate", str(_bundle(tmp_path / "c")), "--split", "train",
+                  "--train-suite", "workflow", "--repeat", "2", "--workers", "2", "--mock", "--out", str(out))
+
+    assert result.returncode == 0, result.stderr
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["train_suite"] == "workflow"
+    assert summary["repeat"] == summary["workers"] == 2
+    assert summary["partial"] is False
+    assert "train-workflow-invoice-reconciliation" in summary["task_ids"]
+    assert "train-001-fix-off-by-one" not in summary["task_ids"]
+    assert {p.name for p in (out / "reports").glob("*.json")} == {
+        f"{task_id}__r{repeat}.json" for task_id in summary["task_ids"] for repeat in (1, 2)
+    }
 
 
 def test_task_id_repeatable_keeps_manifest_order(tmp_path):
@@ -341,7 +374,7 @@ def test_live_agent_passes_temperature_via_request_overrides(monkeypatch, tmp_pa
         def close(self):
             pass
 
-    monkeypatch.setattr("run_agent.AIAgent", FakeAgent, raising=False)
+    monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
     task = get_task("train-001-fix-off-by-one")
     bundle = Bundle("candidate-t", None, "# p\n", "deadbeef", tmp_path)
     for temp in (0.0, None):

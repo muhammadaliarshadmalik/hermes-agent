@@ -7,12 +7,13 @@ import shutil
 import statistics
 from pathlib import Path
 
+from bench.tasks.catalog import TRAIN_SUITES, train_manifest_path
 from evolve.acceptance import AcceptanceParams, required_gain, threshold_from_baseline_spread
 from evolve.ledger import TokenLedger
 from evolve.lineage.store import LineageStore
 from evolve.live import BenchmarkEvaluator, HermesModelClient, configured_route, load_baseline
 from evolve.loop import EvolutionLoop, LoopConfig
-from evolve.proposal import ProposalRules
+from evolve.proposal import ProposalRules, train_task_ids_from_manifest
 from evolve.variation import VariationAgent
 
 
@@ -22,8 +23,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="main Hermes model (defaults to model.default)")
     parser.add_argument("--out", type=Path, required=True, help="new directory for candidate and run evidence")
     parser.add_argument("--baseline-run", type=Path, help="reuse a complete live benchmark run and freeze its measured threshold")
+    parser.add_argument("--train-suite", choices=TRAIN_SUITES, default="classic")
     parser.add_argument("--generations", type=int, default=2)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=1, help="run general training repeats in separate processes")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--max-steps", type=int, default=15)
     parser.add_argument("--procedure", type=Path, help="external procedural Markdown seed")
@@ -33,8 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--previous-runs", type=Path, help="previous procedure run directories")
     parser.add_argument("--promotion", action="store_true", help="run the sealed procedural comparison")
     args = parser.parse_args(argv)
-    if args.generations < 1 or args.repeat < 1 or args.timeout <= 0 or args.max_steps < 1:
-        parser.error("generations, repeat, timeout and max-steps must be positive")
+    if min(args.generations, args.repeat, args.timeout, args.max_steps, args.workers) <= 0:
+        parser.error("generations, repeat, timeout, max-steps and workers must be positive")
     try:
         if args.provider and args.model:
             provider, model = args.provider, args.model
@@ -49,8 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     if out.exists():
         parser.error("--out must be a new directory so previous evidence cannot be overwritten")
     if args.procedure or args.family:
-        if not args.procedure or not args.family or args.baseline_run:
-            parser.error("procedure optimization requires --procedure and --family, without --baseline-run")
+        if not args.procedure or not args.family or args.baseline_run or args.train_suite != "classic" or args.workers != 1:
+            parser.error("procedure optimization requires --procedure and --family, without general training options")
         from evolve.procedural_cli import run_procedure
         return run_procedure(args, out, provider, model)
     if args.deployed or args.previous_runs or args.promotion or args.benchmark_mode != "fixed":
@@ -63,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--baseline-run requires at least three repeats")
         try:
             baseline = load_baseline(args.baseline_run, baseline_dir, provider=provider, model=model,
-                                     repeat=args.repeat, timeout=args.timeout, max_steps=args.max_steps)
+                                     repeat=args.repeat, timeout=args.timeout, max_steps=args.max_steps,
+                                     train_suite=args.train_suite, workers=args.workers)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         passes = [sum(run.passed for run in baseline.runs if run.repeat == index)
@@ -81,13 +85,17 @@ def main(argv: list[str] | None = None) -> int:
         (out / "acceptance.json").write_text(json.dumps(frozen, indent=2) + "\n", encoding="utf-8")
     state = out / "state"
     ledger = TokenLedger()
-    agent = VariationAgent(HermesModelClient(provider, model), ProposalRules(), ledger)
-    evaluator = BenchmarkEvaluator(root, out / "runs", provider, model, args.repeat, args.timeout, args.max_steps)
+    task_ids = train_task_ids_from_manifest(train_manifest_path(args.train_suite))
+    rules = ProposalRules(task_ids=task_ids)
+    agent = VariationAgent(HermesModelClient(provider, model), rules, ledger, iteration_budget=args.max_steps)
+    evaluator = BenchmarkEvaluator(root, out / "runs", provider, model, args.repeat, args.timeout,
+                                   args.max_steps, args.train_suite, args.workers)
     loop = EvolutionLoop(artifacts, state, evaluator, agent,
                          LineageStore(state / "lineage.jsonl"), ledger,
-                         LoopConfig(max_generations=args.generations, acceptance=acceptance))
+                         LoopConfig(max_generations=args.generations, acceptance=acceptance,
+                                    proposal_rules=rules, stop_at_ceiling=True))
     summary = loop.run(baseline_result=baseline)
-    result = {"provider": provider, "model": model, "stop_reason": summary.stop_reason,
+    result = {"provider": provider, "model": model, "train_suite": args.train_suite, "stop_reason": summary.stop_reason,
               "current_parent_id": summary.current_parent_id,
               "learning_tokens": ledger.total(),
               "decisions": [{"candidate_id": record["candidate_id"],

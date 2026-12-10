@@ -5,7 +5,7 @@ import argparse
 import os
 import sys
 
-from bench.tasks.catalog import HELDOUT_ENV
+from bench.tasks.catalog import HELDOUT_ENV, TRAIN_SUITES
 
 
 def main(argv=None) -> int:
@@ -17,7 +17,9 @@ def main(argv=None) -> int:
     r = sub.add_parser("run", help="run a candidate bundle on a task split")
     r.add_argument("--candidate", required=True, help="path to candidate bundle directory")
     r.add_argument("--split", required=True, choices=["train", "heldout"])
+    r.add_argument("--train-suite", choices=TRAIN_SUITES, default="classic")
     r.add_argument("--repeat", type=int, default=cfg["default_repeat"])
+    r.add_argument("--workers", type=int, default=1, help="run repeat arms in separate processes")
     r.add_argument("--seed", type=int, default=cfg["default_seed"])
     r.add_argument("--out", default=None, help="output directory (default bench/runs/<run_id>)")
     r.add_argument("--timeout", type=float, default=cfg["default_timeout_seconds"])
@@ -30,10 +32,14 @@ def main(argv=None) -> int:
                    help="run only this task (repeatable); must belong to --split")
     r.add_argument("--mock", action="store_true", help="offline deterministic run, no model")
     a = ap.parse_args(argv)
+    if a.split != "train" and a.train_suite != "classic":
+        r.error("--train-suite applies only to the train split")
 
     if a.repeat < 1:
         print("error: --repeat must be >= 1", file=sys.stderr)
         return 2
+    if a.workers < 1:
+        r.error("--workers must be >= 1")
     if a.temperature is not None and not (0.0 <= a.temperature <= 2.0):
         print("error: --temperature must be between 0 and 2", file=sys.stderr)
         return 2
@@ -46,7 +52,7 @@ def main(argv=None) -> int:
     try:
         s = run_split(a.candidate, a.split, repeat=a.repeat, seed=a.seed, out=a.out, timeout=a.timeout,
                       max_steps=a.max_steps, model=a.model, provider=a.provider, mock=a.mock,
-                      task_ids=a.task_id, temperature=a.temperature)
+                      task_ids=a.task_id, temperature=a.temperature, train_suite=a.train_suite, workers=a.workers)
     except PermissionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

@@ -1,0 +1,6 @@
+{
+  "candidate_id": "candidate-001",
+  "parent_id": "candidate-000",
+  "description": "Batch named inputs, implementation and regression verification within the tool budget.",
+  "policy_file": "policy.md"
+}

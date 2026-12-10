@@ -149,12 +149,12 @@ and AB2 need an accepted general policy, so they were unavailable. See
 
 ### Matched replay with the recorded A0 proposal
 
-| Strategy for `python-imports` | Seed development | Finalist development | Sealed comparison | Promotion | Unseen |
-| --- | ---: | ---: | --- | --- | ---: |
-| P0, Prime only | — | — | 3/6 → 6/6 | Original activated | 9/9 |
-| P1, fixed | 7/9 | 7/9 | 3/6 → 5/6 | Rejected | 9/9 |
-| P2, dynamic | 2/6 | 2/6 | 0/6 → 6/6 | Original activated | 8/9 |
-| P3, hybrid | 2/9 | 2/9 | 3/6 → 5/6 | Rejected | 9/9 |
+| Strategy for `python-imports` | Seed development | Variation 1 | Variation 2 | Finalist development | Sealed comparison | Promotion | Unseen |
+| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| P0, Prime only | — | — | — | — | 3/6 → 6/6 | Original activated | 9/9 |
+| P1, fixed | 7/9 | 6/9 | 6/9 | 7/9 | 3/6 → 5/6 | Rejected | 9/9 |
+| P2, dynamic | 2/6 | 2/6 | 1/6 | 2/6 | 0/6 → 6/6 | Original activated | 8/9 |
+| P3, hybrid | 2/9 | 2/9 | 4/9 | 2/9 | 3/6 → 5/6 | Rejected | 9/9 |
 
 Each AVO strategy evaluated two variations. None replaced the original.
 Hybrid's second variation scored 4/9 and did not meet the configured acceptance
@@ -218,3 +218,217 @@ publication and rollback in a fresh process, start the daemon against the
 previous database and pass `--resume-active` with the accepted run's path.
 Use `--frozen-from` with `--discrimination` to run the four guidance controls
 without training or publishing an artifact.
+
+### Closeout on `adding_skills_as_an_artifact`
+
+The closeout used implementation revision `9218b9e48f2037dd73f1e9b8af6b96ddc353adee`
+with changes to the two test fixtures described below. The model was
+`openai-codex` / `gpt-6-luna`. Both incumbent-policy controls used three repeats,
+a 90-second trial limit, fresh profiles, and the same initial and unseen cases
+as the original comparison. The combined control used its own daemon and
+SQLite store with synthetic embeddings.
+
+| Run | Initial successes | Unseen successes | Unseen sample SD | Regressions vs. H0 | Unseen change vs. H0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| B0 harness with incumbent `candidate-000` | 4/6 | 9/9 | 0.000 | 0 | 0 pp |
+| AB2 harness with incumbent `candidate-000` | 3/6 | 8/9 | 0.192 | 1 | −11.1 pp |
+| AB1, fresh dynamic run | 4/6 | 8/9 | 0.192 | 1 | −11.1 pp |
+
+Both controls reported zero trial errors. The AB2 control captured and
+labeled three experiences. Prime's review returned no new refinement, and
+the unseen sessions received no active procedural artifact.
+
+At that closeout B0 and AB2 still lacked an accepted general-policy
+replacement. The frozen acceptance rule in the completed
+general-policy trial required four additional passes. Its incumbent scored
+34/36, leaving two possible additional passes. The best proposed variants
+scored 36/36 and were rejected, so `candidate-000` stayed active. An earlier
+replication also scored 36/36 with the incumbent. A fresh baseline attempt
+was stopped before completing once the ceiling in the existing comparison
+was confirmed. Its partial reports are excluded from the results. The two
+incumbent controls verify that both configurations execute and provide a
+reference for a future comparison with a qualifying policy.
+
+The fresh dynamic AB1 run produced proposal `e66f3c006c934fbdaed4fd3e146ad683`
+from recorded experiences. It recommended checking the execution interpreter,
+local module shadowing, and the first missing dependency in the traceback
+before choosing a fix. The seed scored 0/6 in development. The three AVO
+variants scored 0/6, 1/6, and 0/6. The second variant's single additional
+pass fell below the configured gain threshold. The original advanced to
+sealed promotion and tied empty guidance at 5/6. Prime rejected it. All
+nine unseen sessions recorded no active procedural guidance, and the run
+reported zero trial errors. The earlier A0 and P2 runs supply the positive
+restart and rollback evidence for Prime-authored guidance. Live activation
+and future-session retrieval of an AVO-authored variation remain unobserved.
+
+These results establish functional integration for this task family. Across
+the recorded runs, neither the general-policy variants nor the procedural
+variants qualified as a replacement. The data leave the incremental learning
+benefit of AVO and the relative ranking of the three benchmark strategies
+inconclusive.
+
+The background-review test now holds the fake provider request open until
+the live turn begins awaiting cancellation acknowledgement, then checks the
+order of acknowledgement, relay acquisition, and turn setup. The subagent
+steering test holds the child open until the steering checks finish and
+replaces transcript finalization with the controlled child runner. These
+changes affect test fixtures only. With file retries disabled, the focused
+suite passed 794 tests with 14 skips across 46 files. Three additional runs
+of the two affected files passed 30 tests each without retries. All 19
+repository checks passed.
+
+Raw closeout evidence is under `evolve/state/closeout-20261210-114628/`.
+To reproduce the incumbent controls, use the pinned Hermes source archive
+and a fresh isolated daemon store. Each output directory must be new.
+
+```powershell
+.venv/Scripts/python.exe -m bench.continual --configuration B0 --out evolve/state/b0-control-replay --original evolve/state/continual-original-source --general-policy evolve/artifacts/candidate-000/policy.md --repeat 3
+.venv/Scripts/python.exe -m bench.continual --configuration AB2 --out evolve/state/ab2-control-replay --general-policy evolve/artifacts/candidate-000/policy.md --memd-endpoint tcp:127.0.0.1:7777 --repeat 3
+.venv/Scripts/python.exe -m bench.continual --configuration AB1 --out evolve/state/ab1-dynamic-replay --memd-endpoint tcp:127.0.0.1:7777 --repeat 3 --generations 3 --benchmark-mode dynamic
+```
+
+### General-policy workflow benchmark
+
+The `workflow` training suite covers invoice reconciliation, release ordering,
+incident timelines, and inventory reservations. Each task supplies a workspace
+contract with interacting rules and asks for a working module and a runnable
+regression test. The runner executes the submitted test and independently checks
+the implementation against deterministic cases. The five-iteration budget gives
+the policy an opportunity to improve how the agent plans inspection,
+implementation, and verification in the same turn. The original `classic`
+suite remains available for historical comparisons.
+
+Training, evaluation retries, and proposal validation use the selected suite.
+The held-out suites and acceptance rule stay fixed. The loop stops if a perfect
+score cannot clear the frozen gain threshold. The release decision still
+requires the configured gain and zero majority-pass regressions.
+
+Training feedback includes observed iteration exhaustion so the proposal model
+can address missing deliverables caused by inefficient tool ordering. Three
+workers run the three repeat arms in separate processes, each giving every
+trial its own workspace and Hermes profile. On Windows, point the temporary
+directory at a workspace-local scratch directory when the terminal cannot
+write through the system temporary directory.
+
+```powershell
+$scratch = (New-Item -ItemType Directory -Force evolve/state/workflow-scratch).FullName
+$env:TEMP = $env:TMP = $env:TMPDIR = $scratch
+.venv/Scripts/python.exe -m bench run --candidate evolve/artifacts/candidate-000 --split train --train-suite workflow --repeat 3 --workers 3 --max-steps 5 --timeout 120 --provider openai-codex --model gpt-6-luna --out evolve/state/workflow-baseline
+.venv/Scripts/python.exe -m evolve --train-suite workflow --baseline-run evolve/state/workflow-baseline --repeat 3 --workers 3 --max-steps 5 --timeout 120 --provider openai-codex --model gpt-6-luna --generations 3 --out evolve/state/workflow-evolution
+```
+
+The first workflow attempt exposed a host issue. The Windows file tool could
+read the system temporary workspace but failed to create files through its
+shell path. An atomic-write probe reproduced the failure there and passed in
+workspace-local scratch. The affected training runs are excluded. Both the
+fresh baseline and the comparison candidates used workspace-local scratch,
+with the same model, five iterations, three workers, and 120-second limits.
+The Windows bootstrap was initialized inside a temporary profile before
+resolving the configured model's credentials.
+
+The clean incumbent benchmark passed 4/12 trials, with repeat totals of 1, 2,
+and 1, and zero errors or timeouts. The frozen formula required four additional
+passes, so a candidate needed at least 8/12. Release ordering was the incumbent's
+only majority-pass workflow and therefore had to remain a majority pass.
+
+| Workflow | Incumbent | Hermes-generated variation | Accepted batching policy |
+| --- | ---: | ---: | ---: |
+| Invoice reconciliation | 1/3 | 0/3 | 2/3 |
+| Release ordering | 2/3 | 1/3 | 2/3 |
+| Incident timeline | 1/3 | 1/3 | 3/3 |
+| Inventory reservations | 0/3 | 1/3 | 1/3 |
+| **Total** | **4/12** | **3/12** | **8/12** |
+
+The first Hermes-generated variation lost the protected release-ordering
+majority and was rejected. The accepted candidate was authored for this
+investigation from the training failures. It directs the agent to read named
+inputs in parallel, write the implementation and runnable regression test
+together, and reserve a tool round to fix failures and rerun. The candidate
+earned exactly the required four additional passes, with zero regressions
+and zero errors. One timed-out trial counted as a failure under the existing
+rule. The accepted bundle is in
+[`evolve/artifacts/workflow-v1/candidate-001`](../evolve/artifacts/workflow-v1/candidate-001/).
+
+Both evaluations wrote all twelve reports and their completion traces before
+worker shutdown stalled. The summaries were rebuilt from those unchanged
+reports after checking the complete task and repeat matrix, policy hashes,
+and recorded trial settings. The existing acceptance function made both
+decisions from the recovered summaries. The runner now closes completed
+repeat workers through the process pool's termination path after results
+have been collected.
+
+The raw workflow results are under `evolve/state/workflow-ceiling-20261210-115651/`.
+`clean-batch-policy/recovered-decision.json` records the acceptance decision,
+and `deployed-lineage.json` records the verified bundle used by B0 and AB2.
+
+#### B0 and AB2 with the accepted general policy
+
+Both configurations used the same accepted policy, three repeats, and the
+existing continual-learning tasks with a 90-second limit and ten maximum
+iterations. B0 ran against pinned original Hermes. AB2 used an isolated
+daemon store with synthetic embeddings. Both completed with zero trial errors.
+
+| Configuration | Initial passes | Unseen passes | Unseen sample SD | Earlier incumbent control on unseen cases |
+| --- | ---: | ---: | ---: | ---: |
+| B0, accepted general policy | 3/6 | 8/9 | 0.192 | 9/9 |
+| AB2, accepted general policy plus Prime and AVO | 3/6 | 7/9 | 0.192 | 8/9 |
+
+In that first AB2 run, Prime reviewed only three labeled experiences and
+generated no procedural proposal. The run below supersedes that no-proposal
+result. Both follow-up runs had one fewer unseen pass than their earlier
+incumbent controls, so those small runs provide no evidence of improved unseen
+performance.
+
+#### AB2 learning-flow follow-up
+
+The first AB2 run exposed a benchmark wiring gap: `--repeat 3` repeated the
+initial and unseen measurements but ran each training case only once. Prime's
+review prompt requires repeated evidence before proposing reusable guidance,
+so its no-candidate decision was consistent with the three labels it received.
+`bench.continual` now repeats the labeled training set the configured number
+of times and records each training repeat. A focused test covers that contract.
+
+The rerun used the same accepted general policy, fixed AB2 cases, three repeats,
+and isolated synthetic-embedding daemon. It captured nine labeled training
+experiences (three cases × three repeats), then generated one procedural
+candidate and sent it through Prime validation and the configured AVO
+refinement. AVO evaluated two variants; one was rejected for insufficient
+training gain and the other tied its baseline, so Prime retained its original
+candidate. The unchanged promotion rule then rejected it: held-out candidate
+scores were 5/6 versus a 2/6 baseline, but one repeated case regressed, violating
+`no_fixture_regression_and_strict_mean_improvement`. The rejection correctly
+left the active artifact unset; the run did not expose unaccepted guidance to
+unseen sessions.
+
+| AB2 learning-flow run | Initial | Training labels | Candidate | Promotion | Unseen |
+| --- | ---: | ---: | --- | --- | ---: |
+| Fresh run, three repeats | 3/6 | 9 (3/9 training tasks passed) | 1 generated and AVO-refined | Rejected: repeated held-out regression | 9/9, no procedural artifact active |
+
+All stages completed with zero trial errors. The raw evidence, including the
+proposal, per-repeat validation checks, Prime state, and unseen results, is at
+`evolve/state/workflow-ceiling-20261210-115651/ab2-learning-flow/run/`.
+This verifies capture → explicit labels → candidate generation → AVO
+refinement → held-out acceptance decision → safe non-activation. It does not
+claim a successful procedural promotion; a new candidate must pass the existing
+acceptance rule before activation.
+
+The benchmark and evolution suite passed 592 tests with four skips and retries
+disabled. All 19 repository checks passed. A separate two-worker live smoke
+test completed after the shutdown fix and wrote its summary with zero errors
+or timeouts. The smoke test ran a task subset and was excluded from acceptance.
+
+```powershell
+$policy = 'evolve/artifacts/workflow-v1/candidate-001/policy.md'
+.venv/Scripts/python.exe -m bench.continual --configuration B0 --out evolve/state/b0-accepted-replay --original evolve/state/continual-original-source --general-policy $policy --repeat 3
+.venv/Scripts/python.exe -m bench.continual --configuration AB2 --out evolve/state/ab2-accepted-replay --general-policy $policy --memd-endpoint tcp:127.0.0.1:7777 --repeat 3
+```
+
+#### General policy deployment comparison
+
+The accepted batching policy explains parallel input reads and an implement/test/fix loop, but it does not explicitly require a single value when a task requests a constrained schema. In the B0 `namespace` case, the model returned arrays of distractor causes/actions instead of one string each (one failure in three repeats). In AB2's `editor` case it returned the same kind of arrays (two failures in three repeats). Both task contracts asked for one best-supported cause and one first action.
+
+The new independent `bench.promotion` gate is separate from training acceptance. It requires complete live held-out runs on the sealed suite, at least three repeats, identical execution settings, zero errors/timeouts, no regression on majority-passing incumbent tasks, and strict total improvement. A training acceptance decision or descriptive comparison cannot approve deployment by itself. The original policy at [`evolve/artifacts/candidate-000`](../evolve/artifacts/candidate-000/) remains unchanged as the safe fallback.
+
+**Fresh matched held-out evaluation is still unverified.** The prior 7/12 incumbent versus 6/12 candidate table was produced by runs whose model explicitly accessed `C:/NEW_HARNESS` from a task workspace nested under that checkout. Those results and the corresponding infrastructure rejection are invalid and excluded. A follow-up workspace binding fix correctly sets the terminal and file-tool session cwd, but the isolated external-temp probe did not produce a completed report before it was stopped. No valid promotion decision is available, and the accepted batching policy must not be described as deployment-approved.
+
+To complete the deployment evaluation, rerun incumbent and candidate against the complete sealed held-out manifest from workspaces that are physically outside the checkout, verify every trajectory stays within its task workspace, then invoke `python -m bench.promotion` on those completed matched runs. Raw invalid runs and isolation diagnostics remain under `evolve/state/workflow-policy-promotion-20261210/` for audit; they must not be used as promotion evidence.

@@ -116,6 +116,19 @@ def reasons(summary):
 # --- accepting ---------------------------------------------------------------
 
 
+def test_ceiling_stops_when_a_perfect_candidate_cannot_clear_the_gain(tmp_path, artifacts):
+    scripts = {"candidate-000": set(TASKS[:-1])}
+    config = LoopConfig(stop_at_ceiling=True, acceptance=AcceptanceParams(min_gain_tasks=1.1))
+    loop, _, _, _, client = build(tmp_path, artifacts, scripts, [], config=config)
+
+    summary = loop.run()
+
+    assert summary.stop_reason == "development_ceiling"
+    assert summary.current_parent_id == "candidate-000"
+    assert summary.finalist_result.total_passes == 21
+    assert client.calls == []
+
+
 def test_two_accepted_generations_form_a_chain(tmp_path, artifacts):
     scripts = {
         "candidate-000": set(TASKS[:4]),

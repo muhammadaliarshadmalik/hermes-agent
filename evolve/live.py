@@ -7,6 +7,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from bench.tasks.catalog import train_manifest_path
 from evolve.candidate import validate_candidate
 from evolve.isolation import run_runner
 from evolve.proposal import train_task_ids_from_manifest
@@ -16,7 +17,8 @@ from evolve.versioning import hash_directory
 
 
 def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
-                  repeat: int, timeout: float, max_steps: int) -> EvaluationResult:
+                  repeat: int, timeout: float, max_steps: int, train_suite: str = "classic",
+                  workers: int = 1) -> EvaluationResult:
     """Reuse only complete live training evidence for this artifact and run settings."""
     from bench.runner.executor import load_baseline_config
 
@@ -26,6 +28,10 @@ def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     if not isinstance(summary, dict):
         raise ValueError("baseline summary must be a JSON object")
+    if summary.get("train_suite", "classic") != train_suite:
+        raise ValueError("baseline settings differ: train_suite")
+    if summary.get("workers", 1) != min(repeat, workers):
+        raise ValueError("baseline settings differ: workers")
     expected = {
         "split": "train", "mock": False, "partial": False,
         "provider": provider, "model": model, "repeat": repeat, "timeout_seconds": timeout,
@@ -38,7 +44,7 @@ def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
     if mismatches:
         raise ValueError("baseline settings differ: " + ", ".join(mismatches))
     result = load_run_dir(run_dir)
-    task_ids = train_task_ids_from_manifest()
+    task_ids = train_task_ids_from_manifest(train_manifest_path(train_suite))
     reported_tasks = summary.get("task_ids")
     expected_runs = {(task_id, index) for task_id in task_ids for index in range(1, repeat + 1)}
     if (not result.complete or result.split != "train" or result.error_runs
@@ -92,7 +98,8 @@ class BenchmarkEvaluator:
     """Run B1's benchmark with the same route used by the variation agent."""
 
     def __init__(self, root: Path, output_dir: Path, provider: str, model: str,
-                 repeat: int = 3, timeout: float = 120, max_steps: int = 15) -> None:
+                 repeat: int = 3, timeout: float = 120, max_steps: int = 15,
+                 train_suite: str = "classic", workers: int = 1) -> None:
         self.root = root
         self.output_dir = output_dir
         self.provider = provider
@@ -100,6 +107,8 @@ class BenchmarkEvaluator:
         self.repeat = repeat
         self.timeout = timeout
         self.max_steps = max_steps
+        self.train_suite = train_suite
+        self.workers = workers
         self._number = 0
 
     def evaluate(self, candidate_dir: Path, split: str) -> EvaluationResult:
@@ -108,7 +117,8 @@ class BenchmarkEvaluator:
         self._number += 1
         out = self.output_dir / f"{candidate_dir.name}-eval-{self._number:03d}"
         command = [sys.executable, "-m", "bench", "run", "--candidate", str(candidate_dir.resolve()),
-                   "--split", "train", "--repeat", str(self.repeat), "--out", str(out.resolve()),
+                   "--split", "train", "--train-suite", self.train_suite, "--repeat", str(self.repeat), "--out", str(out.resolve()),
+                   "--workers", str(self.workers),
                    "--timeout", str(self.timeout), "--max-steps", str(self.max_steps),
                    "--provider", self.provider, "--model", self.model]
         result = run_runner(command, cwd=self.root, capture_output=True, text=True,
@@ -127,7 +137,7 @@ class BenchmarkEvaluator:
             self._number += 1
             out = self.output_dir / f"{candidate_dir.name}-retry-{self._number:03d}"
             command = [sys.executable, "-m", "bench", "run", "--candidate", str(candidate_dir.resolve()),
-                       "--split", "train", "--repeat", "1", "--task-id", run.task_id,
+                       "--split", "train", "--train-suite", self.train_suite, "--repeat", "1", "--task-id", run.task_id,
                        "--out", str(out.resolve()), "--timeout", str(self.timeout),
                        "--max-steps", str(self.max_steps), "--provider", self.provider,
                        "--model", self.model]

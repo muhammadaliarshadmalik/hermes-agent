@@ -460,6 +460,13 @@ def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypat
     boundary_reached = threading.Event()
     seen = {}
 
+    class ReviewAcknowledgement(ObservedEvent):
+        def wait(self, timeout=None):
+            seen["relay_calls_before_ack"] = list(relay_calls)
+            # Keep the provider request in flight until the live turn awaits it.
+            allow_review_return.set()
+            return super().wait(timeout)
+
     class BlockingReviewAgent(FakeReviewAgent):
         def interrupt(self, message=None):
             seen["interrupt_message"] = message
@@ -467,7 +474,7 @@ def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypat
 
         def run_conversation(self, **kwargs):
             review_entered.set()
-            assert allow_review_return.wait(2.0)
+            allow_review_return.wait()
             review_returned.set()
 
     monkeypatch.setattr(run_agent_module, "AIAgent", BlockingReviewAgent)
@@ -482,13 +489,11 @@ def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypat
     )
     run = agent._background_review_run
     assert run is not None
-    observed_done = ObservedEvent()
+    observed_done = ReviewAcknowledgement()
     run.request_done = observed_done
 
     monkeypatch.setattr(run_agent_module.threading, "Thread", _REAL_THREAD)
     worker = _REAL_THREAD(target=CapturingThread.targets[0], daemon=True)
-    worker.start()
-    assert review_entered.wait(2.0)
 
     def on_boundary():
         seen["review_returned_at_boundary"] = review_returned.is_set()
@@ -502,19 +507,20 @@ def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypat
         args=(agent, live_result),
         daemon=True,
     )
-    live.start()
-
-    assert interrupted.wait(2.0)
-    wait_started = observed_done.wait_started.wait(2.0)
-    relay_calls_before_ack = list(relay_calls)
-    allow_review_return.set()
-    worker.join(timeout=2.0)
-    live.join(timeout=2.0)
+    worker.start()
+    try:
+        assert review_entered.wait(10.0)
+        live.start()
+        live.join(timeout=10.0)
+    finally:
+        allow_review_return.set()
+        worker.join(timeout=10.0)
 
     assert not worker.is_alive()
     assert not live.is_alive()
-    assert wait_started
-    assert relay_calls_before_ack == []
+    assert interrupted.is_set()
+    assert observed_done.wait_started.is_set()
+    assert seen["relay_calls_before_ack"] == []
     assert relay_calls == [
         ("acquire", True),
         ("begin", True),

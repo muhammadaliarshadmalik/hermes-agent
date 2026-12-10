@@ -30,7 +30,9 @@ def _ids(monkeypatch=None):
     import os
     os.environ[HELDOUT_ENV] = "1"
     try:
-        return [t.task_id for t in list_tasks_for_split("train") + list_tasks_for_split("heldout")]
+        tasks = (list_tasks_for_split("train") + list_tasks_for_split("heldout")
+                 + list_tasks_for_split("train", suite="workflow"))
+        return [t.task_id for t in tasks]
     finally:
         del os.environ[HELDOUT_ENV]
 
@@ -39,7 +41,8 @@ def _ids(monkeypatch=None):
 def test_seed_fails_reference_passes(task_id, tmp_path, monkeypatch):
     monkeypatch.setenv(HELDOUT_ENV, "1")
     from bench.tasks.catalog import get_task
-    t = get_task(task_id)
+    suite = "workflow" if task_id.startswith("train-workflow-") else "classic"
+    t = get_task(task_id, suite=suite)
     ws = prepare_workspace(t, tmp_path / "ws")
     bad = validate_task(t, ws)
     assert not bad.passed and bad.reason, f"seed must fail: {bad}"

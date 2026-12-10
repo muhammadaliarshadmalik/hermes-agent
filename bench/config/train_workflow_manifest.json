@@ -1,0 +1,10 @@
+{
+  "split": "train",
+  "version": 1,
+  "task_ids": [
+    "train-workflow-invoice-reconciliation",
+    "train-workflow-release-order",
+    "train-workflow-incident-timeline",
+    "train-workflow-inventory-reservations"
+  ]
+}
