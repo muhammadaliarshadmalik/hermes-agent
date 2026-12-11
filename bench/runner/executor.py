@@ -32,6 +32,7 @@ from bench.tasks.catalog import (Task, apply_reference, list_tasks_for_split,
                                  prepare_workspace)
 from bench.tasks.validators import validate_task
 from bench.trajectories.capture import TrajectoryWriter, trajectory_ref
+from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_CFG = REPO_ROOT / "bench" / "config" / "baseline.json"
@@ -122,6 +123,28 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _external_workspace_parent() -> Path:
+    """Choose a temp root outside the checkout so discovery cannot reveal its source tree."""
+    repo = REPO_ROOT.resolve()
+    candidates = [Path(tempfile.gettempdir())]
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Temp")
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(repo)
+        except ValueError:
+            try:
+                resolved.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                continue
+            return resolved
+        except OSError:
+            continue
+    raise RuntimeError("benchmark task workspace temp root must be outside the repository checkout")
+
+
 def make_run_id(candidate_id: str, split: str) -> str:
     return f"{candidate_id}-{split}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}"
 
@@ -164,11 +187,33 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
     prev_terminal_cwd = os.environ.get("TERMINAL_CWD")
     prev_session_key = os.environ.get("HERMES_SESSION_KEY")
     prev_cwd = Path.cwd()
+    terminal_keys = (
+        "TERMINAL_ENV", "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "TERMINAL_CONTAINER_PERSISTENT",
+        "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES", "TERMINAL_DOCKER_ORPHAN_REAPER",
+        "TERMINAL_DOCKER_NETWORK", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_DOCKER_FORWARD_ENV",
+        "TERMINAL_DOCKER_ENV", "TERMINAL_DOCKER_EXTRA_ARGS", "TERMINAL_DOCKER_IMAGE",
+        "DOCKER_CONFIG",
+    )
+    previous_terminal = {key: os.environ.get(key) for key in terminal_keys}
     isolated_home = tempfile.mkdtemp(prefix="benchhome_")
+    docker_config = Path(isolated_home) / "docker-cli"
+    docker_config.mkdir()
     os.environ["HERMES_HOME"] = isolated_home
-    # AIAgent's explicit cwd pins the coding runtime, but file tools resolve their
-    # relative paths through TERMINAL_CWD. Bind both surfaces to the disposable task.
+    # Every agent-facing filesystem surface must use an air-gapped Docker sandbox
+    # with exactly the task workspace mounted. The host checkout stays unmounted.
+    os.environ["TERMINAL_ENV"] = "docker"
     os.environ["TERMINAL_CWD"] = str(ws)
+    os.environ["TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE"] = "true"
+    os.environ["TERMINAL_CONTAINER_PERSISTENT"] = "false"
+    os.environ["TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES"] = "false"
+    os.environ["TERMINAL_DOCKER_ORPHAN_REAPER"] = "false"
+    os.environ["TERMINAL_DOCKER_NETWORK"] = "false"
+    os.environ["TERMINAL_DOCKER_VOLUMES"] = "[]"
+    os.environ["TERMINAL_DOCKER_FORWARD_ENV"] = "[]"
+    os.environ["TERMINAL_DOCKER_ENV"] = "{}"
+    os.environ["TERMINAL_DOCKER_EXTRA_ARGS"] = "[]"
+    os.environ["TERMINAL_DOCKER_IMAGE"] = DEFAULT_SANDBOX_IMAGE
+    os.environ["DOCKER_CONFIG"] = str(docker_config)
     os.chdir(ws)
     agent = None
     session_id = None
@@ -191,12 +236,21 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
             kwargs["request_overrides"] = {"temperature": temperature}
         agent = AIAgent(**kwargs)
         # File and terminal tools resolve through the session key, not AIAgent.cwd.
-        from tools.terminal_tool import clear_session_cwd, get_session_cwd, record_session_cwd
+        from tools.terminal_tool import (
+            clear_task_env_overrides, get_session_cwd, record_session_cwd, register_task_env_overrides,
+        )
 
         session_id = str(getattr(agent, "session_id", "") or "default")
         previous_session_cwd = get_session_cwd(session_id)
         record_session_cwd(session_id, str(ws))
+        register_task_env_overrides(session_id, {
+            "cwd": str(ws), "docker_image": DEFAULT_SANDBOX_IMAGE, "sandbox_workspace_only": True,
+        })
         os.environ["HERMES_SESSION_KEY"] = session_id
+        from tools.terminal_tool import check_terminal_requirements, terminal_backend_unavailable_reason
+
+        if not check_terminal_requirements():
+            raise RuntimeError(f"workspace-isolated Docker backend unavailable: {terminal_backend_unavailable_reason()}")
         result = agent.run_conversation(task.prompt)
         resolved_provider = getattr(agent, "provider", provider)
         resolved_model = getattr(agent, "model", model)
@@ -217,11 +271,15 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
                 agent.close()
         finally:
             if session_id is not None:
-                from tools.terminal_tool import clear_session_cwd, record_session_cwd
+                from tools.terminal_tool import clear_task_env_overrides, record_session_cwd
+                from tools.terminal_tool_lifecycle import cleanup_vm
 
-                clear_session_cwd(session_id)
-                if previous_session_cwd is not None:
-                    record_session_cwd(session_id, previous_session_cwd)
+                try:
+                    cleanup_vm(session_id, force_remove=True)
+                finally:
+                    clear_task_env_overrides(session_id)
+                    if previous_session_cwd is not None:
+                        record_session_cwd(session_id, previous_session_cwd)
             if prev_session_key is None:
                 os.environ.pop("HERMES_SESSION_KEY", None)
             else:
@@ -235,6 +293,11 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
                 os.environ.pop("TERMINAL_CWD", None)
             else:
                 os.environ["TERMINAL_CWD"] = prev_terminal_cwd
+            for key, value in previous_terminal.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
             shutil.rmtree(isolated_home, ignore_errors=True)
 
 
@@ -247,8 +310,14 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
     outcome, reason, usage = "failed", None, {"tokens": 0, "steps": 0}
     t0 = time.monotonic()
     with TrajectoryWriter(traj_path) as traj, tempfile.TemporaryDirectory(
-            prefix="benchws_", ignore_cleanup_errors=True) as td:
+            prefix="benchws_", dir=_external_workspace_parent(), ignore_cleanup_errors=True) as td:
         ws = prepare_workspace(task, Path(td) / "ws")
+        try:
+            ws.resolve().relative_to(REPO_ROOT.resolve())
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError("benchmark task workspace resolved inside the repository checkout")
         traj.event("task_start", task_id=task.task_id, split=task.split, candidate_id=bundle.candidate_id,
                    policy_sha256=bundle.policy_sha256, model=model, provider=provider, mock=mock,
                    seed=seed, timeout=timeout, max_steps=max_steps, temperature_requested=temperature)
@@ -331,6 +400,8 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         "temperature_requested": temperature,
         "mock": mock, "started_at": started, "finished_at": _utc_now(),
         "python": sys.version.split()[0], "platform": platform.platform(),
+        "execution_backend": "mock" if mock else "docker",
+        "execution_image": None if mock else DEFAULT_SANDBOX_IMAGE,
         "pinned_commit": load_baseline_config().get("pinned_commit"),
         "task_ids": [t.task_id for t in tasks],
         "train_suite": train_suite if split == "train" else None,

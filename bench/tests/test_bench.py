@@ -10,6 +10,7 @@ import pytest
 from bench.runner.executor import BundleError, hash_directory, load_bundle
 from bench.scorer.report import FIELDS, validate_score_report
 from bench.tasks.catalog import HELDOUT_ENV
+from bench.runner.executor import _external_workspace_parent
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,6 +23,34 @@ def _bundle(d: Path, with_skills_dir=False, policy="# p\n", policy_file="policy.
     (d / "bundle.json").write_text(json.dumps(meta), encoding="utf-8", newline="")
     (d / "policy.md").write_text(policy, encoding="utf-8", newline="")
     return d
+
+
+def test_live_task_workspaces_are_created_outside_the_checkout(tmp_path, monkeypatch):
+    from bench.runner import executor
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    external = tmp_path / "external-temp"
+    external.mkdir()
+    monkeypatch.setattr(executor, "REPO_ROOT", repo)
+    monkeypatch.setattr(executor.tempfile, "gettempdir", lambda: external)
+
+    assert _external_workspace_parent() == external.resolve()
+
+
+def test_workspace_parent_skips_a_temp_root_inside_the_checkout(tmp_path, monkeypatch):
+    from bench.runner import executor
+
+    repo = tmp_path / "repo"
+    nested = repo / "scratch"
+    external = tmp_path / "system-temp"
+    nested.mkdir(parents=True)
+    external.mkdir()
+    monkeypatch.setattr(executor, "REPO_ROOT", repo)
+    monkeypatch.setattr(executor.tempfile, "gettempdir", lambda: nested)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    assert _external_workspace_parent() == (tmp_path / "Temp").resolve()
 
 
 def _cli(*args, env_extra=None):
@@ -158,14 +187,18 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
             seen["HERMES_HOME"] = os.environ.get("HERMES_HOME")
             seen["policy"] = kw["ephemeral_system_prompt"]
             seen["cwd"] = Path.cwd()
+            seen["terminal_env"] = os.environ.get("TERMINAL_ENV")
+            seen["docker_mount"] = os.environ.get("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE")
+            seen["docker_network"] = os.environ.get("TERMINAL_DOCKER_NETWORK")
+            seen["docker_volumes"] = os.environ.get("TERMINAL_DOCKER_VOLUMES")
             self.session_id = "benchmark-session"
             self.session_total_tokens = 11
 
         def run_conversation(self, prompt):
-            from tools.file_tools_paths import _resolve_base_dir
+            from tools.terminal_tool import get_session_cwd
 
             seen["session_key"] = os.environ.get("HERMES_SESSION_KEY")
-            seen["file_root"] = _resolve_base_dir(self.session_id)
+            seen["session_cwd"] = get_session_cwd(self.session_id)
             return {"messages": [], "completed": True, "api_calls": 2, "final_response": "ok"}
 
         def close(self):
@@ -176,6 +209,7 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / "prior-cwd"))
     monkeypatch.setenv("HERMES_SESSION_KEY", "prior-session")
+    monkeypatch.setattr("tools.terminal_tool.check_terminal_requirements", lambda: True)
     task = get_task("train-001-fix-off-by-one")
     bundle = Bundle("candidate-t", None, "# p\n", "deadbeef", tmp_path)
     traj = TrajectoryWriter(tmp_path / "t.jsonl")
@@ -188,7 +222,11 @@ def test_live_agent_sets_and_restores_hermes_home(monkeypatch, tmp_path):
     assert seen["policy"] == bundle.policy_text
     assert seen["cwd"] == tmp_path
     assert seen["session_key"] == "benchmark-session"
-    assert seen["file_root"] == tmp_path
+    assert seen["session_cwd"] == str(tmp_path)
+    assert seen["terminal_env"] == "docker"
+    assert seen["docker_mount"] == "true"
+    assert seen["docker_network"] == "false"
+    assert seen["docker_volumes"] == "[]"
     assert seen["HERMES_HOME"] and "benchhome_" in seen["HERMES_HOME"]
     assert "HERMES_HOME" not in os.environ
     assert os.environ["TERMINAL_CWD"] == str(tmp_path / "prior-cwd")
@@ -222,6 +260,7 @@ def test_live_agent_resolves_credentials_before_isolating_home(monkeypatch, tmp_
             pass
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
+    monkeypatch.setattr("tools.terminal_tool.check_terminal_requirements", lambda: True)
     monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "user-home"))
     task = get_task("train-001-fix-off-by-one")
@@ -375,6 +414,7 @@ def test_live_agent_passes_temperature_via_request_overrides(monkeypatch, tmp_pa
             pass
 
     monkeypatch.setitem(sys.modules, "run_agent", SimpleNamespace(AIAgent=FakeAgent))
+    monkeypatch.setattr("tools.terminal_tool.check_terminal_requirements", lambda: True)
     task = get_task("train-001-fix-off-by-one")
     bundle = Bundle("candidate-t", None, "# p\n", "deadbeef", tmp_path)
     for temp in (0.0, None):

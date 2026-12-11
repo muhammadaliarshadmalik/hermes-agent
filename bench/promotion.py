@@ -12,7 +12,8 @@ from bench.compare import MUST_MATCH, HELDOUT_ENV
 from bench.tasks.catalog import list_tasks_for_split
 from evolve.results import EvaluationResult, load_run_dir
 
-MATCH_FIELDS = (*MUST_MATCH, "seed", "repeat", "workers", "platform", "python")
+MATCH_FIELDS = (*MUST_MATCH, "seed", "repeat", "workers", "platform", "python",
+                "execution_backend", "execution_image")
 MIN_REPEATS = 3
 
 

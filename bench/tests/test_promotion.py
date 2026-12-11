@@ -23,6 +23,7 @@ def _meta(candidate_hash):
         "temperature_requested": None, "timeout_seconds": 90, "max_steps": 10,
         "pinned_commit": "commit", "task_ids": list(TASKS), "seed": 1, "repeat": 3,
         "workers": 3, "platform": "windows", "python": "3.14",
+        "execution_backend": "docker", "execution_image": "nousresearch/hermes-sandbox:desktop",
         "candidate_hash": candidate_hash, "error_or_timeout": 0, "partial": False,
     }
 

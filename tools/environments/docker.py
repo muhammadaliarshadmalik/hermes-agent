@@ -675,7 +675,8 @@ class DockerEnvironment(BaseEnvironment):
         shm_size: str = _DEFAULT_SHM_SIZE,
         shared_container_key: str = "",
         snap_compat: bool = False,
-        image_pinned: bool = False):
+        image_pinned: bool = False,
+        workspace_only: bool = False):
         if cwd == "~":
             cwd = "/root"
         super().__init__(cwd=cwd, timeout=timeout)
@@ -699,6 +700,19 @@ class DockerEnvironment(BaseEnvironment):
             logger.warning("docker_volumes config is not a list: %r", volumes)
             volumes = []
 
+        if workspace_only and (
+            not host_cwd or not auto_mount_cwd or persistent_filesystem or network
+            or volumes or self._forward_env or self._env or extra_args
+        ):
+            raise ValueError("workspace-only Docker requires one task workspace mount, no host data, and no network")
+        if workspace_only:
+            try:
+                workspace = Path(_abs_host_cwd(host_cwd)).resolve(strict=True)
+            except (OSError, TypeError, ValueError) as error:
+                raise ValueError("workspace-only Docker requires an existing task workspace mount") from error
+            if not workspace.is_dir():
+                raise ValueError("workspace-only Docker mount must be a directory")
+
         _ensure_docker_available()
 
         resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args)
@@ -710,9 +724,14 @@ class DockerEnvironment(BaseEnvironment):
                 mount, cwd)
             cwd = mount
             self.cwd = mount
-        volume_args.extend(_readonly_skill_mount_args())
-        egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
-            self._egress_and_env_args(extra_args))
+        if workspace_only:
+            egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
+                "workspace-only", [], [], [], [])
+            self._run_env_values = {}
+        else:
+            volume_args.extend(_readonly_skill_mount_args())
+            egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
+                self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)
         user_args = _host_user_args(run_as_host_user)
 

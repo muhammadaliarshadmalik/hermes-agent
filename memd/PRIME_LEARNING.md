@@ -412,10 +412,12 @@ refinement → held-out acceptance decision → safe non-activation. It does not
 claim a successful procedural promotion; a new candidate must pass the existing
 acceptance rule before activation.
 
-The benchmark and evolution suite passed 592 tests with four skips and retries
-disabled. All 19 repository checks passed. A separate two-worker live smoke
-test completed after the shutdown fix and wrote its summary with zero errors
-or timeouts. The smoke test ran a task subset and was excluded from acceptance.
+The earlier benchmark/evolution run passed 592 tests with four skips. The latest
+focused benchmark/evolution/Docker-configuration run passed 608 tests with four
+skips and no failures. All 19 repository checks passed with four advisory
+findings. A separate two-worker live smoke test completed after the shutdown
+fix and wrote its summary with zero errors or timeouts; it ran a task subset and
+was excluded from acceptance.
 
 ```powershell
 $policy = 'evolve/artifacts/workflow-v1/candidate-001/policy.md'
@@ -427,8 +429,21 @@ $policy = 'evolve/artifacts/workflow-v1/candidate-001/policy.md'
 
 The accepted batching policy explains parallel input reads and an implement/test/fix loop, but it does not explicitly require a single value when a task requests a constrained schema. In the B0 `namespace` case, the model returned arrays of distractor causes/actions instead of one string each (one failure in three repeats). In AB2's `editor` case it returned the same kind of arrays (two failures in three repeats). Both task contracts asked for one best-supported cause and one first action.
 
-The new independent `bench.promotion` gate is separate from training acceptance. It requires complete live held-out runs on the sealed suite, at least three repeats, identical execution settings, zero errors/timeouts, no regression on majority-passing incumbent tasks, and strict total improvement. A training acceptance decision or descriptive comparison cannot approve deployment by itself. The original policy at [`evolve/artifacts/candidate-000`](../evolve/artifacts/candidate-000/) remains unchanged as the safe fallback.
+The independent `bench.promotion` gate is separate from training acceptance. It requires complete live held-out runs on the sealed suite, at least three repeats, identical model and execution settings, zero errors/timeouts, no regression on majority-passing incumbent tasks, and strict total improvement. The original policy at [`evolve/artifacts/candidate-000`](../evolve/artifacts/candidate-000/) remains unchanged as the safe fallback.
 
-**Fresh matched held-out evaluation is still unverified.** The prior 7/12 incumbent versus 6/12 candidate table was produced by runs whose model explicitly accessed `C:/NEW_HARNESS` from a task workspace nested under that checkout. Those results and the corresponding infrastructure rejection are invalid and excluded. A follow-up workspace binding fix correctly sets the terminal and file-tool session cwd, but the isolated external-temp probe did not produce a completed report before it was stopped. No valid promotion decision is available, and the accepted batching policy must not be described as deployment-approved.
+Live benchmark trials now use fresh temporary workspaces outside the checkout and a workspace-only Docker execution mode. The container receives only that task's workspace at `/workspace`; the runner overrides user volumes and forwarded environment, skips implicit credential/skill/cache and egress-proxy mounts, disables container networking and persistent storage, and tears down the per-task container. The task catalog and validators remain in the host-side evaluator process and are not mounted into the agent container. Startup fails closed when Docker is unavailable. Unit tests verify the effective Docker config and external temp-root selection.
 
-To complete the deployment evaluation, rerun incumbent and candidate against the complete sealed held-out manifest from workspaces that are physically outside the checkout, verify every trajectory stays within its task workspace, then invoke `python -m bench.promotion` on those completed matched runs. Raw invalid runs and isolation diagnostics remain under `evolve/state/workflow-policy-promotion-20261210/` for audit; they must not be used as promotion evidence.
+#### Fresh matched held-out run and promotion result
+
+Both complete runs used the same sealed four-task manifest, three repeats, seed 42, `gpt-6-luna` via `openai-codex`, 180-second task timeout, ten-step cap, Windows/Python runtime, Docker backend, and `nousresearch/hermes-sandbox:desktop` image.
+
+| Run | Passes | Infrastructure failures |
+| --- | ---: | ---: |
+| Incumbent (`candidate-000`) | 0/12 | 12/12 |
+| Optimized batching policy (`candidate-001`) | 0/12 | 12/12 |
+
+All trials stopped before model execution because Docker Desktop's daemon was unavailable. The independent gate ran on the completed artifacts and returned **`rejected_infrastructure`** (incumbent 0 passes, candidate 0 passes, delta 0). This is an actual gate result, but it is not evidence about either policy's task performance. The optimized policy is not approved for deployment; the incumbent remains the fallback.
+
+Run summaries, per-trial reports, trajectories, and the gate decision are under `evolve/state/workflow-policy-promotion-20261211/`; the decision is `promotion.json`. The previous 7/12 vs 6/12 table is excluded because those earlier trials could reach `C:/NEW_HARNESS` from a checkout-nested workspace. No source/hidden-material exposure was observed in these new runs because no agent trial started; the workspace-only container boundary is covered by configuration tests, pending a successful daemon-backed mount audit.
+
+The focused benchmark/evolution/Docker configuration suite passed 608 tests with four skips and zero failures. `scripts/check` passed all 19 checks with four advisory findings. A valid policy comparison still requires rerunning the same paired suite after Docker Desktop is available, checking the actual container mounts and workspace paths, then rerunning the promotion gate. Do not interpret the infrastructure rejection as an optimized-policy regression or gain.

@@ -953,6 +953,7 @@ def _get_env_config() -> dict[str, Any]:
         "docker_persist_across_processes": _tenv_bool("TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES", "true"),
         "docker_shared_container_key": _tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip(),
         "docker_orphan_reaper": _tenv_bool("TERMINAL_DOCKER_ORPHAN_REAPER", "true"),
+        "docker_workspace_only": False,
     }
 
 
@@ -1290,6 +1291,21 @@ def _plan_execution(
     # the global env-var config; ``resolve_task_overrides`` reads the raw
     # task id first, then the collapsed container id.
     overrides = resolve_task_overrides(task_id)
+    if overrides.get("sandbox_workspace_only"):
+        if env_type != "docker":
+            raise ValueError("workspace-only benchmark execution requires the Docker backend")
+        config.update({
+            "docker_workspace_only": True,
+            "docker_volumes": [],
+            "docker_mount_cwd_to_workspace": True,
+            "docker_forward_env": [],
+            "docker_env": {},
+            "docker_network": False,
+            "docker_extra_args": [],
+            "container_persistent": False,
+            "docker_persist_across_processes": False,
+            "docker_orphan_reaper": False,
+        })
     image = _select_image(env_type, overrides, config)
 
     cwd = coerce_ssh_remote_cwd(

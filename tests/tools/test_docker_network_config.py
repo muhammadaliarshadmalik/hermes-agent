@@ -6,6 +6,8 @@ expose it, so operators could not request networkless Docker execution from
 config.yaml.
 """
 
+import pytest
+
 from tools import terminal_tool
 from tools.environments import docker as docker_env
 
@@ -16,6 +18,79 @@ def test_terminal_env_config_reads_docker_network_toggle(monkeypatch):
     config = terminal_tool._get_env_config()
 
     assert config["docker_network"] is False
+
+
+def test_workspace_only_task_override_forces_a_private_air_gapped_mount(monkeypatch, tmp_path):
+    import uuid
+
+    from tools.terminal_tool import _plan_execution, clear_task_env_overrides, register_task_env_overrides
+    from tools.terminal_tool_backends import _container_config_from_config
+
+    task_id = f"benchmark-{uuid.uuid4().hex}"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    monkeypatch.setenv("TERMINAL_DOCKER_NETWORK", "true")
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", '["C:/sensitive:/host"]')
+    monkeypatch.setenv("TERMINAL_DOCKER_FORWARD_ENV", '["API_KEY"]')
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", '{"TOKEN":"secret"}')
+    monkeypatch.setenv("TERMINAL_DOCKER_EXTRA_ARGS", '["--privileged"]')
+    register_task_env_overrides(task_id, {
+        "cwd": str(tmp_path), "docker_image": "hermes-sandbox:test", "sandbox_workspace_only": True,
+    })
+    try:
+        plan = _plan_execution("pwd", task_id=task_id, timeout=5, background=False, _host_local=False)
+        config = _container_config_from_config(plan.config)
+    finally:
+        clear_task_env_overrides(task_id)
+
+    assert plan.env_type == "docker"
+    assert plan.host_cwd == str(tmp_path)
+    assert config["docker_workspace_only"] is True
+    assert config["docker_volumes"] == []
+    assert config["docker_forward_env"] == []
+    assert config["docker_env"] == {}
+    assert config["docker_extra_args"] == []
+    assert config["docker_network"] is False
+    assert config["docker_mount_cwd_to_workspace"] is True
+    assert config["container_persistent"] is False
+
+
+def test_workspace_only_docker_rejects_missing_task_mount_before_engine_probe():
+    import pytest
+
+    with pytest.raises(ValueError, match="workspace-only Docker requires"):
+        docker_env.DockerEnvironment(image="image", workspace_only=True)
+
+
+def test_workspace_only_docker_mounts_no_host_data_or_egress(tmp_path, monkeypatch):
+    workspace = tmp_path / "task"
+    workspace.mkdir()
+    monkeypatch.setattr(docker_env, "_ensure_docker_available", lambda: None)
+    monkeypatch.setattr(docker_env, "_cgroup_limits_available", lambda image: False)
+    monkeypatch.setattr(docker_env, "_build_security_args", lambda *args, **kwargs: [])
+    monkeypatch.setattr(docker_env, "_image_uses_init_entrypoint", lambda *args: False)
+    monkeypatch.setattr(docker_env, "_host_user_args", lambda enabled: [])
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "docker")
+    monkeypatch.setattr(docker_env, "_readonly_skill_mount_args", lambda: pytest.fail("host data mounted"))
+    monkeypatch.setattr(docker_env.DockerEnvironment, "_docker_run", lambda self, cwd: "fake-container")
+    monkeypatch.setattr(docker_env.DockerEnvironment, "_attach_existing_container", lambda *args: False)
+    monkeypatch.setattr(docker_env.DockerEnvironment, "_build_init_env_args", lambda self: [])
+    monkeypatch.setattr(docker_env.DockerEnvironment, "init_session", lambda self: None)
+    monkeypatch.setattr(docker_env, "reclaim_sandbox_files", lambda *args: None)
+
+    env = docker_env.DockerEnvironment(
+        image="image", cwd="/workspace", task_id="benchmark", persistent_filesystem=False,
+        host_cwd=str(workspace), auto_mount_cwd=True, volumes=[], network=False,
+        forward_env=[], env={}, extra_args=[], persist_across_processes=False,
+        disk=0, workspace_only=True,
+    )
+
+    mounts = [env._all_run_args[index + 1] for index, arg in enumerate(env._all_run_args[:-1]) if arg == "-v"]
+    assert mounts == [f"{workspace.resolve()}:/workspace"]
+    assert "--network=none" in env._all_run_args
+    assert env._run_env_values == {}
 
 
 def test_every_sandbox_creator_passes_the_full_container_config(monkeypatch):
