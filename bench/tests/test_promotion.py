@@ -24,6 +24,7 @@ def _meta(candidate_hash):
         "pinned_commit": "commit", "task_ids": list(TASKS), "seed": 1, "repeat": 3,
         "workers": 3, "platform": "windows", "python": "3.14",
         "execution_backend": "docker", "execution_image": "nousresearch/hermes-sandbox:desktop",
+        "execution_mode": "isolated_docker", "isolation_enforced": True, "promotion_eligible": True,
         "candidate_hash": candidate_hash, "error_or_timeout": 0, "partial": False,
     }
 
@@ -99,3 +100,26 @@ def test_independent_gate_refuses_mock_and_infrastructure_outcomes():
     )
     assert decision["approved"] is False
     assert decision["decision"] == "rejected_infrastructure"
+
+
+def test_independent_gate_rejects_exploratory_or_missing_provenance_even_with_strong_scores():
+    baseline = _meta("incumbent")
+    exploratory = _meta("candidate")
+    exploratory.update({"execution_mode": "exploratory_local", "execution_backend": "local",
+                        "execution_image": None, "isolation_enforced": False,
+                        "promotion_eligible": False})
+    with pytest.raises(PromotionEvidenceError, match="not explicitly eligible isolated"):
+        decide_promotion(
+            _result(((False, False, False), (False, False, False))),
+            _result(((True, True, True), (True, True, True))),
+            baseline, exploratory, TASKS,
+        )
+
+    missing = _meta("candidate")
+    del missing["promotion_eligible"]
+    with pytest.raises(PromotionEvidenceError, match="not explicitly eligible isolated"):
+        decide_promotion(
+            _result(((False, False, False), (False, False, False))),
+            _result(((True, True, True), (True, True, True))),
+            baseline, missing, TASKS,
+        )

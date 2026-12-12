@@ -13,7 +13,8 @@ from bench.tasks.catalog import list_tasks_for_split
 from evolve.results import EvaluationResult, load_run_dir
 
 MATCH_FIELDS = (*MUST_MATCH, "seed", "repeat", "workers", "platform", "python",
-                "execution_backend", "execution_image")
+                "execution_backend", "execution_image", "execution_mode",
+                "isolation_enforced", "promotion_eligible")
 MIN_REPEATS = 3
 
 
@@ -27,6 +28,10 @@ def decide_promotion(baseline: EvaluationResult, candidate: EvaluationResult,
     """Approve only a full held-out gain with no loss on previously passing tasks."""
     for label, result, meta in (("incumbent", baseline, baseline_meta),
                                 ("candidate", candidate, candidate_meta)):
+        if (meta.get("execution_mode") != "isolated_docker"
+                or meta.get("isolation_enforced") is not True
+                or meta.get("promotion_eligible") is not True):
+            raise PromotionEvidenceError(f"{label} evidence is not explicitly eligible isolated evaluation")
         if not result.complete or result.partial:
             raise PromotionEvidenceError(f"{label} evidence is incomplete or partial")
         if result.split != "heldout" or meta.get("split") != "heldout":

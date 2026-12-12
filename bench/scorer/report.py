@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 SCHEMA_VERSION = 1
-SPLITS = ("train", "heldout")
+SPLITS = ("train", "heldout", "exploratory")
 OUTCOMES = ("passed", "failed", "error", "timeout")
 FIELDS = (
     "schema_version", "run_id", "task_id", "candidate_id", "split", "outcome",

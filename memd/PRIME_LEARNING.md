@@ -501,3 +501,73 @@ python scripts/check
 ```
 
 Those commands reproduce the Docker-bound path and infrastructure rejection; they do not select `restricted_local`. A future evaluation needs an available OS sandbox whose child-process, filesystem, environment, and network boundaries pass real escape probes, followed by a live smoke test and all 24 matched trials. Until then, do not run held-out evaluation through the unrestricted local terminal.
+
+## Exploratory local execution and matched comparison (2026-12-12)
+
+The Docker-free mode is now an explicit `bench explore --mode exploratory_local --confirm-non-isolated` path. It reuses Hermes live execution with Docker terminal mode disabled, provides only the file and terminal tools, injects the candidate policy for that trial, and uses a unique temporary `HERMES_HOME` and fresh task workspace outside the checkout. The controller freezes synthetic task fixtures and their manifest before execution, retains validators outside the agent workspace, collects generated outputs, validates them in the controller, and records reports, trajectories, and audit summaries. The formal `bench run` path remains Docker-backed and fail-closed. No fallback between modes was added.
+
+Every report records `execution_mode=exploratory_local`, `isolation_enforced=false`, and `promotion_eligible=false`. The promotion gate now requires explicit isolated-Docker provenance, so missing, mixed, or exploratory provenance is rejected; strong exploratory scores cannot satisfy it. The incumbent remains the active fallback. No sealed held-out task material was used. The exploratory suite is synthetic and has manifest SHA256 `dabaeed11076375205da16d629196c0d2af4439edccd304443bda6693660f032`.
+
+### Live smoke
+
+One real Hermes smoke run passed `explore-release-queue` using provider `openai-codex`, configured model `gpt-6-luna`, and the existing Codex OAuth. It made 9 model API calls, used the incumbent policy, executed without Docker, and passed the independent validator. The report, output, trajectory, and audit are under `evolve/state/avo-exploratory-20261212/smoke/smoke/`. Its provenance says non-isolated and promotion-ineligible. The trajectory showed no detected path or tool leakage; as with all local audits, this is not proof that leakage was impossible.
+
+### Matched results
+
+The frozen 4-task suite was run three times per task for both policies (24 total trials), using the same provider/model, tools, prompts, fixture state, 10-step maximum, 180-second timeout, and scoring rules. Policy order was randomized within each matched task/repeat pair. Both candidates received 12 actual model executions; neither policy was edited during evaluation.
+
+| Metric | Incumbent | AVO optimized |
+|---|---:|---:|
+| Scheduled trials | 12 | 12 |
+| Actual model executions | 12 | 12 |
+| Completed exploratory trials | 12 | 12 |
+| Tasks passed | 8 | 7 |
+| Tasks failed | 4 | 5 |
+| Infrastructure failures | 0 | 0 |
+| Detected leakage incidents | 0 | 0 |
+| Inconclusive audits | 12 | 12 |
+| Exploratory success rate | 66.7% | 58.3% |
+
+| Task | Incumbent passes | Optimized passes | Difference (pass rate) |
+|---|---:|---:|---:|
+| `explore-ledger-summary` | 3/3 | 3/3 | 0 pp |
+| `explore-release-queue` | 2/3 | 2/3 | 0 pp |
+| `explore-service-windows` | 3/3 | 2/3 | -33.3 pp |
+| `explore-single-value-report` | 0/3 | 0/3 | 0 pp |
+
+Overall difference was **-8.3 percentage points** for the optimized policy. It improved no task and regressed on one. Repeat-level suite pass rates were 50%, 75%, and 75% for the incumbent versus 75%, 75%, and 25% for optimized; the small sample shows substantial run-to-run variability. The exploratory result does not suggest transfer of the training improvement (4/12 to 8/12); on this suite, the incumbent scored one additional pass. This is preliminary evidence of degradation, not a formal generalization result.
+
+Failure review: both policies failed the queue task once on an independent assertion. The optimized policy failed one service-windows repeat with a Python `SyntaxError` (“unexpected character after line continuation character”), consistent with an incorrect generated edit; the incumbent passed all three. Both policies failed all single-value-report repeats. Recorded assertions included “add a regression test” and mismatched primary-cause/first-action values, indicating unmet output/content constraints; the optimized wording did not resolve the constrained single-value weakness. There were no infrastructure errors, timeouts, or detected leakage events. The audit classified all 24 runs as `inconclusive_audit` because terminal or subprocess behavior outside recorded tool calls cannot be completely observed.
+
+The policy content hashes were:
+
+- Incumbent `evolve/artifacts/candidate-000/policy.md`: `aa783c74df8dbf44871aaba2766179f337b9ff7ab2ab714cab18f1f00f1e3316`.
+- AVO optimized `evolve/artifacts/workflow-v1/candidate-001/policy.md`: `b3d2540b483b92242de9017c803e9af38476304fb6e0e63a9d26b2788bd98c27`.
+
+The trial-level reports, trajectories, collected outputs, and audits are in `evolve/state/avo-exploratory-20261212/comparison/{incumbent,optimized}/`; paired outcomes and execution order are in `comparison.json` and `execution_order.json`. Exploratory evidence cannot authorize deployment. The independent promotion gate remains restricted to complete, explicitly eligible isolated-Docker evidence, and the incumbent remains active.
+
+### Limitations and reproduction
+
+The temporary directories are not an OS security boundary. The agent process can potentially access host files or services through local execution; trajectory auditing cannot prove absence of such access, and zero detected leakage is not a security claim. Tasks are synthetic, only four task types with three repetitions each were used, model behavior is variable, and the local tool/runtime setup differs from formal Docker isolation. These results must not be described as research-grade evidence or used for promotion.
+
+From the repository root in PowerShell, the smoke and complete matched comparison can be repeated with:
+
+```powershell
+.venv\Scripts\python.exe -m bench explore --mode exploratory_local --confirm-non-isolated --incumbent evolve/artifacts/candidate-000 --optimized evolve/artifacts/workflow-v1/candidate-001 --out-root evolve/state/avo-exploratory-20261212/smoke --repeat 3 --seed 42 --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna --smoke-policy incumbent
+.venv\Scripts\python.exe -m bench explore --mode exploratory_local --confirm-non-isolated --incumbent evolve/artifacts/candidate-000 --optimized evolve/artifacts/workflow-v1/candidate-001 --out-root evolve/state/avo-exploratory-20261212/comparison --repeat 3 --seed 42 --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna
+```
+
+The second command runs both policy conditions with matched fixtures and writes each policy's trajectories and audit evidence. For formal evaluation on a machine with working isolation, prepare the repository's pinned PM development and test environments, install Docker, and make the configured benchmark sandbox image available. Configure the provider through the existing Hermes profile and OAuth flow; do not place credentials in commands or reports. Then run the unchanged formal commands, substituting output directories as desired:
+
+```powershell
+.venv\Scripts\python.exe -m bench run --candidate evolve/artifacts/candidate-000 --split heldout --repeat 3 --out evolve/state/formal-avo/incumbent --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna
+.venv\Scripts\python.exe -m bench run --candidate evolve/artifacts/workflow-v1/candidate-001 --split heldout --repeat 3 --out evolve/state/formal-avo/optimized --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna
+$env:HERMES_BENCH_ALLOW_HELDOUT='1'
+.venv\Scripts\python.exe -m bench.promotion evolve/state/formal-avo/incumbent evolve/state/formal-avo/optimized --out evolve/state/formal-avo/promotion.json
+```
+
+Only the formal isolated run and its independent promotion decision can provide deployment evidence. Do not pass exploratory report directories to promote a candidate.
+
+### Verification
+
+The canonical benchmark/evolution test runner completed **616 passed, 0 failed, 4 skipped** across 31 test files, including the exploratory execution and promotion-gate tests. `python scripts/check` completed **19 checks, 0 blocking failures, 4 existing advisories**. `git diff --check` passed. On Windows, the test runner was invoked through Git Bash with `HERMES_PYTHON` set to the repository's PM-built `.venv` interpreter; no direct `pytest` invocation was used.

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from pathlib import Path
 
 from bench.tasks.catalog import HELDOUT_ENV, TRAIN_SUITES
 
@@ -31,7 +33,46 @@ def main(argv=None) -> int:
     r.add_argument("--task-id", action="append", default=None, metavar="ID",
                    help="run only this task (repeatable); must belong to --split")
     r.add_argument("--mock", action="store_true", help="offline deterministic run, no model")
+    e = sub.add_parser("explore", help="run an explicitly non-isolated local policy comparison")
+    e.add_argument("--mode", required=True, choices=["exploratory_local"])
+    e.add_argument("--confirm-non-isolated", action="store_true",
+                   help="required opt-in: local agents can access host files and network")
+    e.add_argument("--incumbent", required=True, help="incumbent candidate bundle")
+    e.add_argument("--optimized", required=True, help="optimized candidate bundle")
+    e.add_argument("--out-root", required=True, type=Path,
+                   help="new output directory (must not already exist)")
+    e.add_argument("--repeat", type=int, default=3)
+    e.add_argument("--seed", type=int, default=42)
+    e.add_argument("--timeout", type=float, default=180)
+    e.add_argument("--max-steps", type=int, default=10)
+    e.add_argument("--model", required=True)
+    e.add_argument("--provider", required=True)
+    e.add_argument("--temperature", type=float, default=None)
+    e.add_argument("--smoke-policy", choices=["incumbent", "optimized"],
+                   help="run only one synthetic smoke trial before the full comparison")
     a = ap.parse_args(argv)
+    if a.cmd == "explore":
+        if not a.confirm_non_isolated:
+            e.error("exploratory local mode requires explicit --confirm-non-isolated opt-in")
+        if a.repeat < 1 or a.timeout <= 0 or a.max_steps < 1:
+            e.error("repeat, timeout and max-steps must be positive")
+        if a.temperature is not None and not (0.0 <= a.temperature <= 2.0):
+            e.error("temperature must be between 0 and 2")
+        from bench.runner.exploratory import run_comparison
+
+        try:
+            result = run_comparison(
+                incumbent_path=Path(a.incumbent),
+                optimized_path=Path(a.optimized),
+                out_root=a.out_root, repeat=a.repeat, seed=a.seed, timeout=a.timeout,
+                max_steps=a.max_steps, model=a.model, provider=a.provider,
+                temperature=a.temperature, smoke_policy=a.smoke_policy,
+            )
+        except (OSError, ValueError, BundleError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 1 if result.get("smoke", {}).get("outcome") in ("error", "timeout") else 0
     if a.split != "train" and a.train_suite != "classic":
         r.error("--train-suite applies only to the train split")
 

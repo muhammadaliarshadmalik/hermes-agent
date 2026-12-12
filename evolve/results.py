@@ -29,7 +29,7 @@ from typing import Any
 
 OUTCOMES = ("passed", "failed", "error", "timeout")
 INFRA_OUTCOMES = ("error", "timeout")
-SPLITS = ("train", "heldout")
+SPLITS = ("train", "heldout", "exploratory")
 REPORT_SUFFIX = re.compile(r"^(?P<task>.*)__r(?P<repeat>\d+)$")
 
 

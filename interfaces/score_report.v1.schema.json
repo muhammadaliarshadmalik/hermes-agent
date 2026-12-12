@@ -37,7 +37,8 @@
     "split": {
       "enum": [
         "train",
-        "heldout"
+        "heldout",
+        "exploratory"
       ]
     },
     "outcome": {

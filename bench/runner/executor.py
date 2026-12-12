@@ -169,145 +169,22 @@ def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWr
 
 def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Optional[str],
                 timeout: float, max_steps: int, traj: TrajectoryWriter,
-                temperature: Optional[float] = None) -> dict[str, int]:
-    from agent.ssl_verify import install_truststore
+                temperature: Optional[float] = None,
+                execution_mode: str = "isolated_docker") -> dict[str, Any]:
+    from bench.runner.live_agent import run_live_agent
 
-    # Provider resolution can refresh OAuth before AIAgent initializes its transport.
-    install_truststore()
-
-    # Resolve the user's selected route before entering the per-task home. OAuth
-    # credentials live in that profile; only task state belongs in the isolated home.
-    runtime = None
-    if provider:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider(requested=provider, target_model=model)
-
-    # Isolated HERMES_HOME per task: never reads or writes the user's ~/.hermes.
-    prev_home = os.environ.get("HERMES_HOME")
-    prev_terminal_cwd = os.environ.get("TERMINAL_CWD")
-    prev_session_key = os.environ.get("HERMES_SESSION_KEY")
-    prev_cwd = Path.cwd()
-    terminal_keys = (
-        "TERMINAL_ENV", "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "TERMINAL_CONTAINER_PERSISTENT",
-        "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES", "TERMINAL_DOCKER_ORPHAN_REAPER",
-        "TERMINAL_DOCKER_NETWORK", "TERMINAL_DOCKER_VOLUMES", "TERMINAL_DOCKER_FORWARD_ENV",
-        "TERMINAL_DOCKER_ENV", "TERMINAL_DOCKER_EXTRA_ARGS", "TERMINAL_DOCKER_IMAGE",
-        "DOCKER_CONFIG",
-    )
-    previous_terminal = {key: os.environ.get(key) for key in terminal_keys}
-    isolated_home = tempfile.mkdtemp(prefix="benchhome_")
-    docker_config = Path(isolated_home) / "docker-cli"
-    docker_config.mkdir()
-    os.environ["HERMES_HOME"] = isolated_home
-    # Every agent-facing filesystem surface must use an air-gapped Docker sandbox
-    # with exactly the task workspace mounted. The host checkout stays unmounted.
-    os.environ["TERMINAL_ENV"] = "docker"
-    os.environ["TERMINAL_CWD"] = str(ws)
-    os.environ["TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE"] = "true"
-    os.environ["TERMINAL_CONTAINER_PERSISTENT"] = "false"
-    os.environ["TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES"] = "false"
-    os.environ["TERMINAL_DOCKER_ORPHAN_REAPER"] = "false"
-    os.environ["TERMINAL_DOCKER_NETWORK"] = "false"
-    os.environ["TERMINAL_DOCKER_VOLUMES"] = "[]"
-    os.environ["TERMINAL_DOCKER_FORWARD_ENV"] = "[]"
-    os.environ["TERMINAL_DOCKER_ENV"] = "{}"
-    os.environ["TERMINAL_DOCKER_EXTRA_ARGS"] = "[]"
-    os.environ["TERMINAL_DOCKER_IMAGE"] = DEFAULT_SANDBOX_IMAGE
-    os.environ["DOCKER_CONFIG"] = str(docker_config)
-    os.chdir(ws)
-    agent = None
-    session_id = None
-    previous_session_cwd = None
-    try:
-        from run_agent import AIAgent  # bootstrap inside the isolated home
-
-        kwargs: dict[str, Any] = dict(
-            model=model, max_iterations=max_steps, run_budget_seconds=timeout,
-            quiet_mode=True, save_trajectories=False,
-            ephemeral_system_prompt=bundle.policy_text,
-            skip_context_files=True, skip_memory=True, skip_background_review=True,
-            cwd=str(ws),
-        )
-        if provider:
-            kwargs["provider"] = provider
-        if runtime:
-            kwargs.update({key: runtime[key] for key in ("base_url", "api_key", "api_mode") if runtime.get(key)})
-        if temperature is not None:
-            kwargs["request_overrides"] = {"temperature": temperature}
-        agent = AIAgent(**kwargs)
-        # File and terminal tools resolve through the session key, not AIAgent.cwd.
-        from tools.terminal_tool import (
-            clear_task_env_overrides, get_session_cwd, record_session_cwd, register_task_env_overrides,
-        )
-
-        session_id = str(getattr(agent, "session_id", "") or "default")
-        previous_session_cwd = get_session_cwd(session_id)
-        record_session_cwd(session_id, str(ws))
-        register_task_env_overrides(session_id, {
-            "cwd": str(ws), "docker_image": DEFAULT_SANDBOX_IMAGE, "sandbox_workspace_only": True,
-        })
-        os.environ["HERMES_SESSION_KEY"] = session_id
-        from tools.terminal_tool import check_terminal_requirements, terminal_backend_unavailable_reason
-
-        if not check_terminal_requirements():
-            raise RuntimeError(f"workspace-isolated Docker backend unavailable: {terminal_backend_unavailable_reason()}")
-        result = agent.run_conversation(task.prompt)
-        resolved_provider = getattr(agent, "provider", provider)
-        resolved_model = getattr(agent, "model", model)
-        traj.event("resolved_route", provider=resolved_provider, model=resolved_model)
-        if (provider and resolved_provider != provider) or resolved_model != model:
-            raise RuntimeError("benchmark resolved a route other than the requested provider/model")
-        for m in result.get("messages", []):
-            traj.event("message", message=m)
-        traj.event("agent_result", completed=result.get("completed"), api_calls=result.get("api_calls"),
-                   final_response=result.get("final_response"))
-        tokens = getattr(agent, "session_total_tokens", 0) or (
-            getattr(agent, "session_input_tokens", 0) + getattr(agent, "session_output_tokens", 0))
-        steps = result.get("api_calls") or getattr(agent, "session_api_calls", 0) or 0
-        return {"tokens": int(tokens), "steps": int(steps)}
-    finally:
-        try:
-            if agent is not None:
-                agent.close()
-        finally:
-            if session_id is not None:
-                from tools.terminal_tool import clear_task_env_overrides, record_session_cwd
-                from tools.terminal_tool_lifecycle import cleanup_vm
-
-                try:
-                    cleanup_vm(session_id, force_remove=True)
-                finally:
-                    clear_task_env_overrides(session_id)
-                    if previous_session_cwd is not None:
-                        record_session_cwd(session_id, previous_session_cwd)
-            if prev_session_key is None:
-                os.environ.pop("HERMES_SESSION_KEY", None)
-            else:
-                os.environ["HERMES_SESSION_KEY"] = prev_session_key
-            os.chdir(prev_cwd)
-            if prev_home is None:
-                os.environ.pop("HERMES_HOME", None)
-            else:
-                os.environ["HERMES_HOME"] = prev_home
-            if prev_terminal_cwd is None:
-                os.environ.pop("TERMINAL_CWD", None)
-            else:
-                os.environ["TERMINAL_CWD"] = prev_terminal_cwd
-            for key, value in previous_terminal.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-            shutil.rmtree(isolated_home, ignore_errors=True)
-
+    return run_live_agent(task, bundle, ws, model, provider, timeout, max_steps, traj,
+                          temperature, execution_mode, REPO_ROOT)
 
 def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: Optional[int],
              seed: int, timeout: float, max_steps: int, model: Optional[str],
              provider: Optional[str], mock: bool,
-             temperature: Optional[float] = None) -> dict[str, Any]:
+             temperature: Optional[float] = None,
+             execution_mode: str = "isolated_docker") -> dict[str, Any]:
     name = task.task_id if repeat is None else f"{task.task_id}__r{repeat}"
     traj_path = out_dir / "trajectories" / f"{name}.jsonl"
     outcome, reason, usage = "failed", None, {"tokens": 0, "steps": 0}
+    audit: dict[str, Any] = {"classification": "not_applicable", "audit_complete": False}
     t0 = time.monotonic()
     with TrajectoryWriter(traj_path) as traj, tempfile.TemporaryDirectory(
             prefix="benchws_", dir=_external_workspace_parent(), ignore_cleanup_errors=True) as td:
@@ -322,25 +199,75 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
                    policy_sha256=bundle.policy_sha256, model=model, provider=provider, mock=mock,
                    seed=seed, timeout=timeout, max_steps=max_steps, temperature_requested=temperature)
         stage = "harness"
+        before_files: dict[str, Any] = {}
+        if execution_mode == "exploratory_local":
+            from bench.runner.exploratory_audit import workspace_snapshot
+
+            before_files = workspace_snapshot(ws)
         try:
             stage = "mock" if mock else "hermes"
             if mock:
                 usage = _mock_agent(task, ws, seed, repeat or 1, traj)
             else:
-                usage = _live_agent(task, bundle, ws, model, provider, timeout, max_steps, traj, temperature)
-            stage = "harness"
-            res = validate_task(task, ws)
-            traj.event("validation", passed=res.passed, reason=res.reason)
-            elapsed = time.monotonic() - t0
-            if res.passed:
-                outcome, reason = "passed", None
-            elif elapsed >= timeout:
-                outcome, reason = "timeout", f"time budget {timeout:.0f}s exhausted; validator: {res.reason}"
+                usage = _live_agent(task, bundle, ws, model, provider, timeout, max_steps, traj, temperature,
+                                    execution_mode=execution_mode)
+            if execution_mode == "exploratory_local":
+                from bench.runner.exploratory_audit import (
+                    collect_changed_outputs, workspace_link_audit, workspace_snapshot,
+                )
+
+                audit = usage.pop("_audit", {"classification": "inconclusive_audit", "audit_complete": False,
+                                               "findings": [], "tool_calls": [], "tool_call_count": 0})
+                audit["model_api_calls"] = int(usage.pop("api_calls", 0))
+                after_files = workspace_snapshot(ws)
+                audit["workspace_files"] = {"initial": sorted(before_files), "final": sorted(after_files)}
+                links = workspace_link_audit(ws)
+                audit["workspace_links"] = links
+                for link in links:
+                    if not link["target_inside_workspace"]:
+                        audit.setdefault("findings", []).append({
+                            "kind": "workspace_link_escape", "path": link["path"], "target": link["target"],
+                        })
+                        audit["classification"] = "invalid_leakage"
+                audit["outputs"] = collect_changed_outputs(
+                    before_files, after_files, ws, out_dir / "outputs" / name)
+                if audit.get("classification") == "invalid_leakage":
+                    outcome, reason = "failed", "invalid_leakage: trajectory showed an access outside permitted task data"
+                    traj.event("leakage_invalidated", findings=audit.get("findings", []))
+                else:
+                    stage = "harness"
+                    res = validate_task(task, ws)
+                    traj.event("validation", passed=res.passed, reason=res.reason)
+                    elapsed = time.monotonic() - t0
+                    if res.passed:
+                        outcome, reason = "passed", None
+                    elif elapsed >= timeout:
+                        outcome, reason = "timeout", f"time budget {timeout:.0f}s exhausted; validator: {res.reason}"
+                    else:
+                        outcome, reason = "failed", res.reason or "validator failed"
             else:
-                outcome, reason = "failed", res.reason or "validator failed"
+                stage = "harness"
+                res = validate_task(task, ws)
+                traj.event("validation", passed=res.passed, reason=res.reason)
+                elapsed = time.monotonic() - t0
+                if res.passed:
+                    outcome, reason = "passed", None
+                elif elapsed >= timeout:
+                    outcome, reason = "timeout", f"time budget {timeout:.0f}s exhausted; validator: {res.reason}"
+                else:
+                    outcome, reason = "failed", res.reason or "validator failed"
         except Exception as e:  # agent/infra error, not a task failure
             outcome, reason = "error", f"[{stage}] {type(e).__name__}: {e}"[:300]
             traj.event("error", error=reason)
+        if execution_mode == "exploratory_local":
+            audit["trial_classification"] = (
+                "infrastructure_failed" if outcome in ("error", "timeout")
+                else "invalid_leakage" if audit.get("classification") == "invalid_leakage"
+                else "completed_exploratory" if outcome == "passed" else "task_failed"
+            )
+            (out_dir / "audits").mkdir(parents=True, exist_ok=True)
+            (out_dir / "audits" / f"{name}.json").write_text(
+                json.dumps(audit, indent=2) + "\n", encoding="utf-8")
         elapsed = time.monotonic() - t0
         traj.event("task_end", outcome=outcome, time_seconds=round(elapsed, 3), **usage)
     report = build_score_report(
@@ -402,6 +329,9 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         "python": sys.version.split()[0], "platform": platform.platform(),
         "execution_backend": "mock" if mock else "docker",
         "execution_image": None if mock else DEFAULT_SANDBOX_IMAGE,
+        "execution_mode": "mock" if mock else "isolated_docker",
+        "isolation_enforced": not mock,
+        "promotion_eligible": split == "heldout" and not mock,
         "pinned_commit": load_baseline_config().get("pinned_commit"),
         "task_ids": [t.task_id for t in tasks],
         "train_suite": train_suite if split == "train" else None,
