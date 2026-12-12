@@ -450,4 +450,54 @@ The focused benchmark/evolution/Docker configuration suite passed 608 tests with
 
 #### Publication and integration status
 
-The isolation implementation and the requested `d51359d0e6` commit are published on `adding_skills_as_an_artifact` (branch tip `01791b32a8`). Synchronizing to `b2/week1-setup` was attempted against its current remote tip, but the merge conflicts across the evolution engine, candidate/lineage formats, and corresponding tests. That integration update was aborted without rewriting remote history; the branch requires a deliberate reconciliation before it can safely receive this implementation. The remote `main` branch was left unchanged.
+The isolation implementation and the requested `d51359d0e6` commit are published on `adding_skills_as_an_artifact` (the report update is at branch tip `3cd6f1bbab`). Synchronizing to `b2/week1-setup` was attempted against its current remote tip, but the merge conflicts across the evolution engine, candidate/lineage formats, and corresponding tests. That integration update was aborted without rewriting remote history; the branch requires a deliberate reconciliation before it can safely receive this implementation. The remote `main` branch was left unchanged.
+
+## Docker-free restricted-local follow-up — 2026-12-12
+
+The requested Docker-free backend and valid AVO held-out comparison are **blocked**. No `restricted_local` backend exists in this checkout, and the existing benchmark executor hard-selects the Docker terminal backend. A temp directory outside the checkout is only workspace placement; Hermes file tools execute in the controller process, and unrestricted local shell/Python would still reach other host files. Turning off Docker or changing `cwd` would therefore not meet the required isolation boundary.
+
+Environment checks found no `WindowsSandbox.exe`; querying Windows optional features required elevation and was denied. WSL is present but inaccessible (`Wsl/ E_ACCESSDENIED`), and is explicitly outside the requested solution. I derived a disposable Windows AppContainer SID, granted it access only to disposable probe directories, and attempted to start a restricted child process. `CreateProcessW` failed with `WinError 2` before a child started. This did not establish an AppContainer sandbox. The disposable probe directories and script were removed. No system permissions or personal files were changed.
+
+Since there is no proven OS-enforced local boundary and no restricted-process smoke test passed, no incumbent or optimized model trial was started. The previous Docker-based attempts remain the only held-out artifacts: 12 scheduled per policy, zero model executions, 24 infrastructure failures, and gate decision `rejected_infrastructure`. There is no valid held-out success rate, no evidence of generalization, and no deployment approval. The incumbent remains active. The prior 608-pass/four-skip focused suite and 19 passing repository checks cover the earlier Docker implementation; they do not verify a Docker-free backend.
+
+### Isolation verification status
+
+| Check | Result | Evidence |
+|---|---|---|
+| Repository and source access blocked | Not verified | No restricted child process started; local `cwd` alone is insufficient. |
+| Hidden validator access blocked | Not verified | No process boundary was established. |
+| Parent/absolute path escape blocked | Not verified | No process boundary was established. |
+| Symlink/junction escape blocked | Not verified | No process boundary was established. |
+| Subprocess escape blocked | Not verified | AppContainer `CreateProcessW` failed with `WinError 2`; no child test ran. |
+| Cross-trial access blocked | Not verified | No restricted trial executed. |
+| Authorized task operations work | Not verified | No restricted-process smoke test executed. |
+| Network restricted while controller remains online | Not verified | No restricted process existed to test. |
+
+### Held-out comparison and promotion
+
+| Metric | Incumbent | AVO optimized |
+|---|---:|---:|
+| Scheduled trials | 12 | 12 |
+| Model executions | 0 | 0 |
+| Valid completed trials | 0 | 0 |
+| Task passes / failures | Not applicable | Not applicable |
+| Infrastructure failures | 12 | 12 |
+| Valid success rate | Not available | Not available |
+| Regressions | Not measurable | Not measurable |
+
+The promotion gate's recorded decision remains **`rejected_infrastructure`**; it is not a performance comparison. The AVO policy did not receive deployment approval and the incumbent stays active.
+
+### Reproduction and next requirement
+
+There is currently no supported Docker-free backend selector or restricted-local smoke-test command. The Docker attempt can be inspected with:
+
+```powershell
+.venv/Scripts/python.exe -m bench run --candidate evolve/artifacts/candidate-000 --split heldout --repeat 3 --out evolve/state/workflow-policy-promotion-20261212/incumbent-docker-reproduction --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna
+.venv/Scripts/python.exe -m bench run --candidate evolve/artifacts/workflow-v1/candidate-001 --split heldout --repeat 3 --out evolve/state/workflow-policy-promotion-20261212/optimized-docker-reproduction --timeout 180 --max-steps 10 --provider openai-codex --model gpt-6-luna
+$env:HERMES_BENCH_ALLOW_HELDOUT='1'
+.venv/Scripts/python.exe -m bench.promotion evolve/state/workflow-policy-promotion-20261212/incumbent-docker-reproduction evolve/state/workflow-policy-promotion-20261212/optimized-docker-reproduction --out evolve/state/workflow-policy-promotion-20261212/promotion.json
+scripts/run_tests.sh bench/tests tests/evolve tests/tools/test_docker_network_config.py --file-retries 0 -j 4
+python scripts/check
+```
+
+Those commands reproduce the Docker-bound path and infrastructure rejection; they do not select `restricted_local`. A future evaluation needs an available OS sandbox whose child-process, filesystem, environment, and network boundaries pass real escape probes, followed by a live smoke test and all 24 matched trials. Until then, do not run held-out evaluation through the unrestricted local terminal.
