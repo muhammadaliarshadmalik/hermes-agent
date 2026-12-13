@@ -49,6 +49,7 @@ class TaskRun:
     steps: int
     time_seconds: float
     failure_reason: str | None
+    usage: dict[str, Any] | None = None
 
     @property
     def infra(self) -> bool:
@@ -68,6 +69,7 @@ class EvaluationResult:
     complete: bool = True
     source: str = ""
     partial: bool = False  # True when only a --task-id subset of the split was run
+    settings: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.split not in SPLITS:
@@ -249,6 +251,14 @@ def load_run_dir(run_dir: str | Path) -> EvaluationResult:
         run, split = task_run_from_report(report, repeat)
         if run.task_id != task_id:
             raise ResultsError(f"{path.name}: task_id {run.task_id!r} does not match file name")
+        receipt_path = root / "usage" / path.name
+        if receipt_path.is_file():
+            receipt = _read_summary(receipt_path)
+            expected = {key: report[key] for key in ("task_id", "candidate_id", "run_id", "outcome")}
+            expected["repeat"] = repeat
+            if receipt is None or any(receipt.get(key) != value for key, value in expected.items()):
+                raise ResultsError(f"{path.name}: execution usage does not match the score report")
+            run = replace(run, usage=receipt)
         runs.append(run)
         splits.add(split)
     if len(splits) > 1:
@@ -266,12 +276,25 @@ def load_run_dir(run_dir: str | Path) -> EvaluationResult:
             raise ResultsError(
                 f"summary.json says error_or_timeout={counted} but the reports show {actual}"
             )
+    settings = None
+    if complete and summary.get("task_suite_sha256") and not summary.get("mock"):
+        fields = ("provider", "model", "seed", "max_steps", "timeout_seconds", "temperature_requested",
+                  "execution_mode", "execution_image", "task_suite_sha256", "workers", "platform", "python")
+        settings = {field: summary.get(field) for field in fields}
+        expected = {(task, repeat) for task in summary["task_ids"] for repeat in range(1, summary["repeat"] + 1)}
+        if expected != {run.key for run in runs} or any(
+            run.usage
+            and run.usage.get("candidate_hash") != summary.get("candidate_hash", summary.get("candidate_bundle_hash"))
+            for run in runs
+        ):
+            raise ResultsError("execution usage differs from the scheduled suite or candidate")
     return EvaluationResult(
         runs=tuple(runs),
         split=splits.pop() if splits else "train",
         complete=complete,
         source=root.as_posix(),
         partial=partial,
+        settings=settings,
     )
 
 

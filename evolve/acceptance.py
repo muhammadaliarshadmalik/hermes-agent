@@ -20,6 +20,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from evolve.efficiency import (CORRECTNESS, EFFICIENCY, METRICS, EfficiencyComparison,
+                               comparable_execution, paired_efficiency)
 from evolve.results import EvaluationResult, ResultsError
 
 
@@ -31,6 +33,18 @@ class IncomparableResults(ValueError):
 class AcceptanceParams:
     min_gain_tasks: float = 1.0  # T: tasks per repeat the candidate must gain
     exempt_tasks: frozenset[str] = frozenset()  # fixed before evolution; never edited after
+    objective: str = CORRECTNESS
+    primary_metric: str = "total_execution_tokens"
+    minimum_reduction_percent: float = 10.0
+    evaluation_repeats: int = 3
+    mandatory_tasks: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if self.objective not in (CORRECTNESS, EFFICIENCY) or self.primary_metric not in METRICS:
+            raise ValueError("unknown optimization objective or primary metric")
+        if (not 0 <= self.minimum_reduction_percent < 100
+                or type(self.evaluation_repeats) is not int or self.evaluation_repeats < 3):
+            raise ValueError("efficiency requires at least three repeats and a reduction threshold in [0, 100)")
 
 
 @dataclass(frozen=True)
@@ -46,6 +60,7 @@ class Decision:
     errors: int  # task runs with outcome error left after the rerun
     timeouts: int  # task runs with outcome timeout (these count as failures)
     score: float | None  # all-task train pass rate; None when crashed
+    efficiency: EfficiencyComparison | None = None
 
 
 def majority(repeats: int) -> int:
@@ -143,18 +158,15 @@ def decide(
     need = required_gain(params.min_gain_tasks, repeats)
     delta = candidate.total_passes - parent.total_passes
     lost = find_regressions(parent, candidate, params.exempt_tasks)
+    efficiency = None
 
-    if lost:
-        reason = "rejected_regression: " + ", ".join(lost)
-    elif delta >= need:
-        reason = "accepted_improved"
-    elif delta == 0:
-        reason = "rejected_tie"
+    if params.objective == EFFICIENCY:
+        reason, efficiency = _efficiency_decision(parent, candidate, params, delta, need, lost)
     else:
-        reason = "rejected_insufficient_gain"
+        reason = _correctness_decision(delta, need, lost)
 
     return Decision(
-        accepted=reason == "accepted_improved",
+        accepted=reason in ("accepted_improved", "accepted_efficiency"),
         evaluation_status="completed",
         decision_reason=reason,
         parent_total=parent.total_passes,
@@ -165,4 +177,36 @@ def decide(
         errors=0,
         timeouts=len(candidate.timeout_runs),
         score=candidate.pass_rate,
+        efficiency=efficiency,
     )
+
+
+def _correctness_decision(delta: int, need: int, lost: tuple[str, ...]) -> str:
+    if lost:
+        return "rejected_regression: " + ", ".join(lost)
+    if delta >= need:
+        return "accepted_improved"
+    return "rejected_tie" if delta == 0 else "rejected_insufficient_gain"
+
+
+def _efficiency_decision(parent, candidate, params, delta, need, lost):
+    if (parent.repeats() < params.evaluation_repeats
+            or not comparable_execution(parent, candidate)):
+        return "rejected_incomparable_efficiency", None
+    if not params.mandatory_tasks.issubset(candidate.task_ids):
+        return "rejected_missing_mandatory_task", None
+    if any(not run.passed for run in candidate.runs if run.task_id in params.mandatory_tasks):
+        return "rejected_mandatory_failure", None
+    if lost or delta != 0:
+        return _correctness_decision(delta, need, lost), None
+    before = {run.key: run.passed for run in parent.runs}
+    if any(before[run.key] and not run.passed for run in candidate.runs):
+        return "rejected_paired_regression", None
+    comparison = paired_efficiency(parent, candidate, params.primary_metric)
+    if comparison is None:
+        return "rejected_efficiency_usage_unavailable", None
+    if comparison.reduction_percent <= params.minimum_reduction_percent:
+        return "rejected_insufficient_efficiency", comparison
+    if not comparison.consistently_exceeds(params.minimum_reduction_percent):
+        return "rejected_inconsistent_efficiency", comparison
+    return "accepted_efficiency", comparison

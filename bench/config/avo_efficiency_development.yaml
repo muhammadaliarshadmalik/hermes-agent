@@ -1,0 +1,7 @@
+optimization:
+  objective: correctness_preserving_efficiency
+  primary_metric: total_execution_tokens
+acceptance:
+  minimum_token_reduction_percent: 20
+  require_no_mandatory_regressions: true
+  evaluation_repeats: 3

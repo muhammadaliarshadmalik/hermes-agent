@@ -18,7 +18,7 @@ from evolve.versioning import hash_directory
 
 def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
                   repeat: int, timeout: float, max_steps: int, train_suite: str = "classic",
-                  workers: int = 1) -> EvaluationResult:
+                  workers: int = 1, exploratory_local: bool = False) -> EvaluationResult:
     """Reuse only complete live training evidence for this artifact and run settings."""
     from bench.runner.executor import load_baseline_config
 
@@ -32,6 +32,9 @@ def load_baseline(run_dir: Path, candidate: Path, *, provider: str, model: str,
         raise ValueError("baseline settings differ: train_suite")
     if summary.get("workers", 1) != min(repeat, workers):
         raise ValueError("baseline settings differ: workers")
+    if summary.get("execution_mode", "isolated_docker") != (
+            "exploratory_local" if exploratory_local else "isolated_docker"):
+        raise ValueError("baseline settings differ: execution_mode")
     expected = {
         "split": "train", "mock": False, "partial": False,
         "provider": provider, "model": model, "repeat": repeat, "timeout_seconds": timeout,
@@ -89,8 +92,8 @@ class HermesModelClient:
         usage = getattr(response, "usage", None)
         return ModelResponse(
             text,
-            int(getattr(usage, "prompt_tokens", 0) or 0),
-            int(getattr(usage, "completion_tokens", 0) or 0),
+            getattr(usage, "prompt_tokens", None),
+            getattr(usage, "completion_tokens", None),
         )
 
 
@@ -99,7 +102,7 @@ class BenchmarkEvaluator:
 
     def __init__(self, root: Path, output_dir: Path, provider: str, model: str,
                  repeat: int = 3, timeout: float = 120, max_steps: int = 15,
-                 train_suite: str = "classic", workers: int = 1) -> None:
+                 train_suite: str = "classic", workers: int = 1, exploratory_local: bool = False) -> None:
         self.root = root
         self.output_dir = output_dir
         self.provider = provider
@@ -109,6 +112,7 @@ class BenchmarkEvaluator:
         self.max_steps = max_steps
         self.train_suite = train_suite
         self.workers = workers
+        self.mode_args = ["--confirm-non-isolated"] if exploratory_local else []
         self._number = 0
 
     def evaluate(self, candidate_dir: Path, split: str) -> EvaluationResult:
@@ -120,7 +124,7 @@ class BenchmarkEvaluator:
                    "--split", "train", "--train-suite", self.train_suite, "--repeat", str(self.repeat), "--out", str(out.resolve()),
                    "--workers", str(self.workers),
                    "--timeout", str(self.timeout), "--max-steps", str(self.max_steps),
-                   "--provider", self.provider, "--model", self.model]
+                   "--provider", self.provider, "--model", self.model, *self.mode_args]
         result = run_runner(command, cwd=self.root, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
         if result.returncode == 2:
@@ -133,14 +137,19 @@ class BenchmarkEvaluator:
         # A per-task rerun is explicitly a partial run. Its reports replace errors in the
         # original full run; the partial summary is never passed to the acceptance gate.
         replacements = []
+        from bench.runner.executor import load_baseline_config
+
+        default_seed = load_baseline_config()["default_seed"]
         for run in runs:
             self._number += 1
             out = self.output_dir / f"{candidate_dir.name}-retry-{self._number:03d}"
             command = [sys.executable, "-m", "bench", "run", "--candidate", str(candidate_dir.resolve()),
                        "--split", "train", "--train-suite", self.train_suite, "--repeat", "1", "--task-id", run.task_id,
+                       "--seed", str(default_seed + run.repeat - 1),
                        "--out", str(out.resolve()), "--timeout", str(self.timeout),
                        "--max-steps", str(self.max_steps), "--provider", self.provider,
                        "--model", self.model]
+            command.extend(self.mode_args)
             result = run_runner(command, cwd=self.root, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace")
             if result.returncode == 2:

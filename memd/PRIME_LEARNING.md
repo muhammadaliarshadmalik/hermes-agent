@@ -571,3 +571,7 @@ Only the formal isolated run and its independent promotion decision can provide 
 ### Verification
 
 The canonical benchmark/evolution test runner completed **616 passed, 0 failed, 4 skipped** across 31 test files, including the exploratory execution and promotion-gate tests. `python scripts/check` completed **19 checks, 0 blocking failures, 4 existing advisories**. `git diff --check` passed. On Windows, the test runner was invoked through Git Bash with `HERMES_PYTHON` set to the repository's PM-built `.venv` interpreter; no direct `pytest` invocation was used.
+
+The [next integration and efficiency report](../docs/team-b/efficiency_optimization.md) records
+provider token counts, paired general-policy and Prime-procedure development decisions, the
+six-arm exploratory comparison, and learning overhead.

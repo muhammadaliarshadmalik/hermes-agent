@@ -5,14 +5,17 @@ import argparse
 import json
 import shutil
 import statistics
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from bench.tasks.catalog import TRAIN_SUITES, train_manifest_path
-from evolve.acceptance import AcceptanceParams, required_gain, threshold_from_baseline_spread
+from evolve.acceptance import required_gain, threshold_from_baseline_spread
+from evolve.efficiency import EFFICIENCY
 from evolve.ledger import TokenLedger
 from evolve.lineage.store import LineageStore
 from evolve.live import BenchmarkEvaluator, HermesModelClient, configured_route, load_baseline
 from evolve.loop import EvolutionLoop, LoopConfig
+from evolve.objective_config import load_objective
 from evolve.proposal import ProposalRules, train_task_ids_from_manifest
 from evolve.variation import VariationAgent
 
@@ -23,6 +26,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="main Hermes model (defaults to model.default)")
     parser.add_argument("--out", type=Path, required=True, help="new directory for candidate and run evidence")
     parser.add_argument("--baseline-run", type=Path, help="reuse a complete live benchmark run and freeze its measured threshold")
+    parser.add_argument("--objective-config", type=Path, help="AVO optimization and acceptance YAML")
+    parser.add_argument("--confirm-non-isolated", action="store_true",
+                        help="run development trials with the exploratory local backend")
     parser.add_argument("--train-suite", choices=TRAIN_SUITES, default="classic")
     parser.add_argument("--generations", type=int, default=2)
     parser.add_argument("--repeat", type=int, default=3)
@@ -39,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     if min(args.generations, args.repeat, args.timeout, args.max_steps, args.workers) <= 0:
         parser.error("generations, repeat, timeout, max-steps and workers must be positive")
     try:
+        acceptance = load_objective(args.objective_config)
         if args.provider and args.model:
             provider, model = args.provider, args.model
         else:
@@ -46,6 +53,12 @@ def main(argv: list[str] | None = None) -> int:
             provider, model = args.provider or configured_provider, args.model or configured_model
     except ValueError as error:
         parser.error(str(error))
+    except OSError as error:
+        parser.error(str(error))
+    if acceptance.objective == EFFICIENCY and args.repeat < acceptance.evaluation_repeats:
+        parser.error("the efficiency objective requires the configured number of repeats")
+    if args.promotion and args.confirm_non_isolated:
+        parser.error("promotion requires isolated execution")
 
     root = Path(__file__).resolve().parents[1]
     out = args.out.resolve()
@@ -55,41 +68,44 @@ def main(argv: list[str] | None = None) -> int:
         if not args.procedure or not args.family or args.baseline_run or args.train_suite != "classic" or args.workers != 1:
             parser.error("procedure optimization requires --procedure and --family, without general training options")
         from evolve.procedural_cli import run_procedure
-        return run_procedure(args, out, provider, model)
+        return run_procedure(args, out, provider, model, acceptance)
     if args.deployed or args.previous_runs or args.promotion or args.benchmark_mode != "fixed":
         parser.error("procedure evaluation options require --procedure and --family")
     baseline_dir = root / "evolve" / "artifacts" / "candidate-000"
     baseline = None
-    acceptance = AcceptanceParams()
     if args.baseline_run is not None:
         if args.repeat < 3:
             parser.error("--baseline-run requires at least three repeats")
         try:
             baseline = load_baseline(args.baseline_run, baseline_dir, provider=provider, model=model,
                                      repeat=args.repeat, timeout=args.timeout, max_steps=args.max_steps,
-                                     train_suite=args.train_suite, workers=args.workers)
+                                     train_suite=args.train_suite, workers=args.workers,
+                                     exploratory_local=args.confirm_non_isolated)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         passes = [sum(run.passed for run in baseline.runs if run.repeat == index)
                   for index in range(1, args.repeat + 1)]
         spread = statistics.stdev(passes)
-        acceptance = AcceptanceParams(min_gain_tasks=threshold_from_baseline_spread(spread))
+        acceptance = replace(acceptance, min_gain_tasks=threshold_from_baseline_spread(spread))
     artifacts = out / "artifacts"
     artifacts.mkdir(parents=True)
     shutil.copytree(baseline_dir, artifacts / "candidate-000")
+    frozen = {**asdict(acceptance), "mandatory_tasks": sorted(acceptance.mandatory_tasks),
+              "exempt_tasks": sorted(acceptance.exempt_tasks), "evaluation_repeats_used": args.repeat,
+              "required_additional_passes": required_gain(acceptance.min_gain_tasks, args.repeat),
+              "promotion_eligible": False, "non_isolated": args.confirm_non_isolated}
     if baseline is not None:
-        frozen = {"baseline_run": baseline.source, "passes_per_repeat": passes, "sample_std_tasks": spread,
-                  "min_gain_tasks_per_repeat": acceptance.min_gain_tasks,
-                  "required_additional_passes": required_gain(acceptance.min_gain_tasks, args.repeat),
-                  "regression_exempt_tasks": sorted(acceptance.exempt_tasks)}
-        (out / "acceptance.json").write_text(json.dumps(frozen, indent=2) + "\n", encoding="utf-8")
+        frozen.update(baseline_run=baseline.source, passes_per_repeat=passes, sample_std_tasks=spread)
+    (out / "acceptance.json").write_text(json.dumps(frozen, indent=2) + "\n", encoding="utf-8")
     state = out / "state"
-    ledger = TokenLedger()
+    ledger = TokenLedger(out / "variation_usage.jsonl")
     task_ids = train_task_ids_from_manifest(train_manifest_path(args.train_suite))
     rules = ProposalRules(task_ids=task_ids)
-    agent = VariationAgent(HermesModelClient(provider, model), rules, ledger, iteration_budget=args.max_steps)
+    metric = acceptance.primary_metric if acceptance.objective == EFFICIENCY else None
+    agent = VariationAgent(HermesModelClient(provider, model), rules, ledger, iteration_budget=args.max_steps,
+                           efficiency_metric=metric)
     evaluator = BenchmarkEvaluator(root, out / "runs", provider, model, args.repeat, args.timeout,
-                                   args.max_steps, args.train_suite, args.workers)
+                                   args.max_steps, args.train_suite, args.workers, args.confirm_non_isolated)
     loop = EvolutionLoop(artifacts, state, evaluator, agent,
                          LineageStore(state / "lineage.jsonl"), ledger,
                          LoopConfig(max_generations=args.generations, acceptance=acceptance,

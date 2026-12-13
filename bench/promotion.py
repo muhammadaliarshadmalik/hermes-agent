@@ -5,11 +5,15 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from bench.compare import MUST_MATCH, HELDOUT_ENV
 from bench.tasks.catalog import list_tasks_for_split
+from evolve.acceptance import AcceptanceParams
+from evolve.efficiency import EFFICIENCY, comparable_execution, paired_efficiency
+from evolve.objective_config import load_objective
 from evolve.results import EvaluationResult, load_run_dir
 
 MATCH_FIELDS = (*MUST_MATCH, "seed", "repeat", "workers", "platform", "python",
@@ -24,7 +28,7 @@ class PromotionEvidenceError(ValueError):
 
 def decide_promotion(baseline: EvaluationResult, candidate: EvaluationResult,
                      baseline_meta: dict[str, Any], candidate_meta: dict[str, Any],
-                     expected_tasks: tuple[str, ...]) -> dict[str, Any]:
+                     expected_tasks: tuple[str, ...], params: AcceptanceParams = AcceptanceParams()) -> dict[str, Any]:
     """Approve only a full held-out gain with no loss on previously passing tasks."""
     for label, result, meta in (("incumbent", baseline, baseline_meta),
                                 ("candidate", candidate, candidate_meta)):
@@ -68,10 +72,16 @@ def decide_promotion(baseline: EvaluationResult, candidate: EvaluationResult,
                          if passed >= needed and after.get(task, 0) < needed)
     delta = candidate.total_passes - baseline.total_passes
     approved = not any(infra.values()) and not regressions and delta > 0
+    efficiency = None
     if any(infra.values()):
         reason = "rejected_infrastructure"
     elif regressions:
         reason = "rejected_regression"
+    elif delta == 0 and params.objective == EFFICIENCY:
+        efficiency = _promotion_efficiency(baseline, candidate, params)
+        approved = bool(efficiency and efficiency.reduction_percent > params.minimum_reduction_percent
+                        and efficiency.consistently_exceeds(params.minimum_reduction_percent))
+        reason = "approved_efficiency" if approved else "rejected_no_verified_efficiency_gain"
     elif delta <= 0:
         reason = "rejected_no_strict_gain"
     else:
@@ -90,7 +100,18 @@ def decide_promotion(baseline: EvaluationResult, candidate: EvaluationResult,
         "baseline_candidate_hash": baseline_meta.get("candidate_hash"),
         "candidate_hash": candidate_meta.get("candidate_hash"),
         "task_ids": list(expected_tasks),
+        **({"efficiency": asdict(efficiency)} if efficiency else {}),
     }
+
+
+def _promotion_efficiency(baseline, candidate, params):
+    if baseline.repeats() < params.evaluation_repeats or not comparable_execution(baseline, candidate):
+        return None
+    # The sealed suite is independent of development. Every case is mandatory for
+    # efficiency-only promotion, including any that the incumbent did not pass.
+    if not all(run.passed for run in candidate.runs):
+        return None
+    return paired_efficiency(baseline, candidate, params.primary_metric)
 
 
 def _load_evidence(path: Path) -> tuple[EvaluationResult, dict[str, Any]]:
@@ -108,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("incumbent", type=Path, help="complete incumbent held-out run")
     parser.add_argument("candidate", type=Path, help="complete candidate held-out run")
     parser.add_argument("--out", type=Path, help="write the promotion decision JSON here")
+    parser.add_argument("--objective-config", type=Path, help="frozen AVO objective YAML")
     args = parser.parse_args(argv)
     if os.environ.get(HELDOUT_ENV) != "1":
         parser.error(f"sealed promotion requires {HELDOUT_ENV}=1")
@@ -115,7 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         tasks = tuple(task.task_id for task in list_tasks_for_split("heldout"))
         before, before_meta = _load_evidence(args.incumbent)
         after, after_meta = _load_evidence(args.candidate)
-        decision = decide_promotion(before, after, before_meta, after_meta, tasks)
+        decision = decide_promotion(before, after, before_meta, after_meta, tasks,
+                                    load_objective(args.objective_config))
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

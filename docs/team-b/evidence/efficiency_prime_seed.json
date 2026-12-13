@@ -1,0 +1,11 @@
+{
+  "artifact_id": "python-imports",
+  "scope": "python-imports",
+  "body": "For Python import failures, diagnose before changing packages: verify which interpreter runs the task and whether the dependency is installed there; check whether a local file shadows the intended package; and, if the requested module loads but fails inside a dependency, inspect the first missing module in the traceback. Apply only the corresponding targeted fix.",
+  "evidence_refs": [
+    "f50a9e28ba8e07477980272f10c4d9c1",
+    "8fe91b12ea7baf044033f22455d65770",
+    "07578b195aeb370af536d0ea7358a96b"
+  ],
+  "baseline_version": null
+}

@@ -33,6 +33,8 @@ def main(argv=None) -> int:
     r.add_argument("--task-id", action="append", default=None, metavar="ID",
                    help="run only this task (repeatable); must belong to --split")
     r.add_argument("--mock", action="store_true", help="offline deterministic run, no model")
+    r.add_argument("--confirm-non-isolated", action="store_true",
+                   help="run live training cases with the exploratory local backend")
     e = sub.add_parser("explore", help="run an explicitly non-isolated local policy comparison")
     e.add_argument("--mode", required=True, choices=["exploratory_local"])
     e.add_argument("--confirm-non-isolated", action="store_true",
@@ -75,6 +77,8 @@ def main(argv=None) -> int:
         return 1 if result.get("smoke", {}).get("outcome") in ("error", "timeout") else 0
     if a.split != "train" and a.train_suite != "classic":
         r.error("--train-suite applies only to the train split")
+    if a.confirm_non_isolated and (a.split != "train" or a.mock):
+        r.error("non-isolated execution requires live development cases")
 
     if a.repeat < 1:
         print("error: --repeat must be >= 1", file=sys.stderr)
@@ -93,7 +97,8 @@ def main(argv=None) -> int:
     try:
         s = run_split(a.candidate, a.split, repeat=a.repeat, seed=a.seed, out=a.out, timeout=a.timeout,
                       max_steps=a.max_steps, model=a.model, provider=a.provider, mock=a.mock,
-                      task_ids=a.task_id, temperature=a.temperature, train_suite=a.train_suite, workers=a.workers)
+                      task_ids=a.task_id, temperature=a.temperature, train_suite=a.train_suite, workers=a.workers,
+                      exploratory_local=a.confirm_non_isolated)
     except PermissionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

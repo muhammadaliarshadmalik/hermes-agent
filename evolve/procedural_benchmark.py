@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from bench.runner.executor import load_bundle, run_task
+from bench.runner.executor import load_bundle, run_task, task_suite_hash
 from bench.tasks.catalog import Task
 from evolve.results import EvaluationResult, task_run_from_report
 
@@ -19,6 +19,7 @@ class EvaluationSettings:
     repeats: int = 3
     timeout: float = 120
     max_steps: int = 15
+    exploratory_local: bool = False
 
     def __post_init__(self) -> None:
         if self.repeats < 1 or self.timeout <= 0 or self.max_steps < 1:
@@ -42,7 +43,10 @@ class StandaloneEvaluator:
         if {task.split for task in self.tasks} != {split}:
             raise ValueError("evaluation split differs from the frozen suite")
         cfg = self.settings
+        if cfg.exploratory_local and split != "train":
+            raise ValueError("non-isolated execution is ineligible for sealed procedural evaluation")
         bundle = load_bundle(candidate_dir)
+        mode = "exploratory_local" if cfg.exploratory_local else "isolated_docker"
         run_id = f"{bundle.candidate_id}-{split}-{uuid.uuid4().hex}"
         out = self.output / run_id
         runs = []
@@ -51,7 +55,14 @@ class StandaloneEvaluator:
                 report = run_task(
                     task, bundle, run_id=run_id, out_dir=out, repeat=repeat, seed=42 + repeat - 1,
                     timeout=cfg.timeout, max_steps=cfg.max_steps, model=cfg.model,
-                    provider=cfg.provider, mock=False,
+                    provider=cfg.provider, mock=False, execution_mode=mode,
                 )
-                runs.append(task_run_from_report(report, repeat)[0])
-        return EvaluationResult(tuple(runs), split=split, source=out.as_posix())
+                receipt_path = out / "usage" / f"{task.task_id}__r{repeat}.json"
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else None
+                runs.append(replace(task_run_from_report(report, repeat)[0], usage=receipt))
+        settings = {
+            "provider": cfg.provider, "model": cfg.model, "execution_mode": mode,
+            "task_suite_sha256": task_suite_hash(self.tasks), "seed": 42, "max_steps": cfg.max_steps,
+            "timeout_seconds": cfg.timeout, "temperature_requested": None,
+        }
+        return EvaluationResult(tuple(runs), split=split, source=out.as_posix(), settings=settings)

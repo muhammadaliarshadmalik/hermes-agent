@@ -11,6 +11,7 @@ from --seed.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import platform
@@ -20,7 +21,7 @@ import struct
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, UTC
 from functools import partial
 from multiprocessing import get_context
@@ -31,7 +32,7 @@ from bench.scorer.report import aggregate, build_score_report, write_score_repor
 from bench.tasks.catalog import (Task, apply_reference, list_tasks_for_split,
                                  prepare_workspace)
 from bench.tasks.validators import validate_task
-from bench.trajectories.capture import TrajectoryWriter, trajectory_ref
+from bench.trajectories.capture import TrajectoryWriter, read_trajectory, trajectory_ref
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +56,7 @@ class Bundle:
     policy_text: str
     policy_sha256: str
     path: Path
+    content_hash: str | None = None
 
 
 def load_baseline_config() -> dict[str, Any]:
@@ -85,7 +87,8 @@ def load_bundle(path: Path | str) -> Bundle:
     raw = policy_path.read_bytes().replace(bytes([13, 10]), bytes([10]))
     if len(raw) > MAX_POLICY_BYTES:
         raise BundleError(f"policy file exceeds {MAX_POLICY_BYTES} bytes")
-    return Bundle(cid, meta.get("parent_id"), raw.decode("utf-8"), hashlib.sha256(raw).hexdigest(), root)
+    return Bundle(cid, meta.get("parent_id"), raw.decode("utf-8"), hashlib.sha256(raw).hexdigest(),
+                  root, hash_directory(root))
 
 
 def hash_directory(path: Path | str) -> str:
@@ -121,6 +124,15 @@ def hash_directory(path: Path | str) -> str:
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def task_suite_hash(tasks: list[Task] | tuple[Task, ...]) -> str:
+    fixtures = []
+    for task in tasks:
+        fixture = asdict(task)
+        fixture["setup"] = inspect.getsource(task.setup) if task.setup else None
+        fixtures.append(fixture)
+    return hashlib.sha256(json.dumps(fixtures, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _external_workspace_parent() -> Path:
@@ -269,7 +281,29 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
             (out_dir / "audits" / f"{name}.json").write_text(
                 json.dumps(audit, indent=2) + "\n", encoding="utf-8")
         elapsed = time.monotonic() - t0
+        execution = usage.pop("_execution", {})
         traj.event("task_end", outcome=outcome, time_seconds=round(elapsed, 3), **usage)
+    if outcome == "error" and not execution:
+        execution = next((entry["data"] for entry in reversed(read_trajectory(traj_path))
+                          if entry["type"] == "execution_usage"), {})
+    if outcome in ("error", "timeout") and execution.get("total_execution_tokens") is not None:
+        execution["observed_execution_tokens"] = execution.pop("total_execution_tokens")
+        execution["usage_source"] = "partial_provider_usage"
+    receipt = {
+        "task_id": task.task_id, "repeat": repeat or 1, "run_id": run_id, "split": task.split,
+        "candidate_id": bundle.candidate_id, "candidate_hash": bundle.content_hash,
+        "policy_sha256": bundle.policy_sha256, "artifact_bytes": len(bundle.policy_text.encode("utf-8")),
+        "provider": provider, "requested_model": model, "actual_model": None,
+        "input_tokens": None, "output_tokens": None, "cached_input_tokens": None,
+        "total_execution_tokens": None, "model_calls": None, "tool_calls": None, "agent_steps": None,
+        "usage_source": "mock" if mock else "unavailable", **execution,
+        "execution_mode": "mock" if mock else execution_mode,
+        "time_seconds": elapsed, "outcome": outcome,
+        "infrastructure_failure": outcome in ("error", "timeout"), "failure_reason": reason,
+    }
+    receipt_folder = out_dir / "usage"
+    receipt_folder.mkdir(parents=True, exist_ok=True)
+    (receipt_folder / f"{name}.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     report = build_score_report(
         run_id=run_id, task_id=task.task_id, candidate_id=bundle.candidate_id, split=task.split,
         outcome=outcome, tokens=usage["tokens"], steps=usage["steps"], time_seconds=elapsed,
@@ -287,11 +321,14 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
               out: Optional[Path | str], timeout: float, max_steps: int,
               model: Optional[str], provider: Optional[str], mock: bool,
               task_ids: Optional[list[str]] = None,
-              temperature: Optional[float] = None, train_suite: str = "classic", workers: int = 1) -> dict[str, Any]:
+              temperature: Optional[float] = None, train_suite: str = "classic", workers: int = 1,
+              exploratory_local: bool = False) -> dict[str, Any]:
     """Run every task of `split` (or only `task_ids`) `repeat` times.
 
     Raises PermissionError for sealed heldout, UnknownTaskError for ids not in the split.
     """
+    if exploratory_local and (split != "train" or mock):
+        raise ValueError("local exploratory execution is available only for live training")
     tasks = list_tasks_for_split(split, suite=train_suite)  # enforces the held-out gate
     if task_ids:
         wanted = list(dict.fromkeys(task_ids))
@@ -307,7 +344,8 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
     out_dir.mkdir(parents=True, exist_ok=True)
     started = _utc_now()
     run_one = partial(run_task, bundle=bundle, run_id=run_id, out_dir=out_dir, timeout=timeout,
-                      max_steps=max_steps, model=model, provider=provider, mock=mock, temperature=temperature)
+                      max_steps=max_steps, model=model, provider=provider, mock=mock, temperature=temperature,
+                      execution_mode="exploratory_local" if exploratory_local else "isolated_docker")
     run_repeat = partial(_run_repeat, tasks=tasks, total=repeat, seed=seed, run_one=run_one)
     indices = range(1, repeat + 1)
     if workers > 1 and repeat > 1:
@@ -327,13 +365,14 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         "temperature_requested": temperature,
         "mock": mock, "started_at": started, "finished_at": _utc_now(),
         "python": sys.version.split()[0], "platform": platform.platform(),
-        "execution_backend": "mock" if mock else "docker",
-        "execution_image": None if mock else DEFAULT_SANDBOX_IMAGE,
-        "execution_mode": "mock" if mock else "isolated_docker",
-        "isolation_enforced": not mock,
-        "promotion_eligible": split == "heldout" and not mock,
+        "execution_backend": "mock" if mock else ("local" if exploratory_local else "docker"),
+        "execution_image": None if mock or exploratory_local else DEFAULT_SANDBOX_IMAGE,
+        "execution_mode": "mock" if mock else ("exploratory_local" if exploratory_local else "isolated_docker"),
+        "isolation_enforced": not mock and not exploratory_local,
+        "promotion_eligible": split == "heldout" and not mock and not exploratory_local,
         "pinned_commit": load_baseline_config().get("pinned_commit"),
         "task_ids": [t.task_id for t in tasks],
+        "task_suite_sha256": task_suite_hash(tasks),
         "train_suite": train_suite if split == "train" else None,
         "workers": min(repeat, workers),
         "partial": bool(task_ids),

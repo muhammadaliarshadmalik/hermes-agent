@@ -106,6 +106,8 @@ def record_response_usage(
         logger.info(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+            extra={"response_usage": None, "response_session": agent.session_id,
+                   "response_model": getattr(response, "model", None)},
         )
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
@@ -225,6 +227,8 @@ def record_response_usage(
         agent.session_api_calls, agent.model, agent.provider or "unknown",
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident,
+        extra={"response_usage": aggregator_usage, "response_session": agent.session_id,
+               "response_model": getattr(response, "model", None), "response_usage_wire": response.usage},
     )
     # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
     if agent.session_api_calls == 1 and (agent.provider or "") == "nous":

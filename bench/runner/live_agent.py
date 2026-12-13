@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from bench.runner.executor import Bundle
+from bench.runner.usage import ExecutionUsage
 from bench.trajectories.capture import TrajectoryWriter
 
 
@@ -186,19 +187,25 @@ def run_live_agent(task, bundle: Bundle, workspace: Path, model: str, provider: 
     agent = None
     session_id = None
     old_session_cwd = None
+    observer = None
+    steps = None
     try:
         from run_agent import AIAgent
 
         agent = AIAgent(**_agent_kwargs(bundle, workspace, execution_mode, model, provider,
                                         runtime, timeout, max_steps, temperature))
         session_id, old_session_cwd = _bind_session(agent, workspace, execution_mode)
+        observer = ExecutionUsage(session_id)
+        agent.tool_start_callback = observer.tool_start
         from tools.terminal_tool import check_terminal_requirements, terminal_backend_unavailable_reason
 
         if not check_terminal_requirements():
             raise RuntimeError(f"{execution_mode} terminal backend unavailable: {terminal_backend_unavailable_reason()}")
         _check_route(agent, model, provider, bundle, execution_mode, trajectory)
         trajectory.event("model_run_started", model=model, provider=provider)
-        result = agent.run_conversation(task.prompt)
+        with observer.capture():
+            result = agent.run_conversation(task.prompt)
+        steps = result.get("api_calls")
         messages = result.get("messages", [])
         for message in messages:
             trajectory.event("message", message=message)
@@ -208,11 +215,14 @@ def run_live_agent(task, bundle: Bundle, workspace: Path, model: str, provider: 
         tokens = getattr(agent, "session_total_tokens", 0) or (
             getattr(agent, "session_input_tokens", 0) + getattr(agent, "session_output_tokens", 0))
         steps = result.get("api_calls") or getattr(agent, "session_api_calls", 0) or 0
-        usage = {"tokens": int(tokens), "steps": int(steps), "api_calls": int(result.get("api_calls") or 0)}
+        usage = {"tokens": int(tokens), "steps": int(steps), "api_calls": int(result.get("api_calls") or 0),
+                 "_execution": observer.summary(steps)}
         if audit is not None:
             audit["model_api_calls"] = usage["api_calls"]
             usage["_audit"] = audit
         return usage
     finally:
+        if observer is not None:
+            trajectory.event("execution_usage", **observer.summary(steps))
         _cleanup_live_agent(agent, session_id, old_session_cwd, isolated_home, previous_terminal,
                             previous_home, previous_terminal_cwd, previous_session, previous_process_cwd)

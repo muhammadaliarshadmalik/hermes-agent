@@ -17,8 +17,8 @@ class HeldoutLeak(ValueError):
 @dataclass(frozen=True)
 class ModelResponse:
     text: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
+    prompt_tokens: int | None = 0
+    completion_tokens: int | None = 0
 
 
 class ModelClient(Protocol):
@@ -78,12 +78,14 @@ class VariationAgent:
     """Ask a text-only ModelClient for one full replacement policy and its description."""
 
     def __init__(self, client: ModelClient, rules: ProposalRules, ledger: TokenLedger,
-                 *, procedure_scope: str | None = None, iteration_budget: int | None = None) -> None:
+                 *, procedure_scope: str | None = None, iteration_budget: int | None = None,
+                 efficiency_metric: str | None = None) -> None:
         self.client = client
         self.rules = rules
         self.ledger = ledger
         self.procedure_scope = procedure_scope
         self.iteration_budget = iteration_budget
+        self.efficiency_metric = efficiency_metric
 
     def _prompt(
         self,
@@ -123,6 +125,21 @@ class VariationAgent:
         )
         if self.procedure_scope is not None:
             user = f"Procedure scope: {self.procedure_scope}\n\n" + user
+        if self.efficiency_metric is not None:
+            system += (
+                " Preserve every task requirement, scope, output schema, error recovery and required "
+                "verification. Target observed redundant operations and unnecessary sequential calls. "
+                "Use targeted verification and stop after completing the task."
+            )
+            evidence = [
+                {"task_id": run.task_id, "repeat": run.repeat, "outcome": run.outcome,
+                 **{key: run.usage.get(key) for key in (
+                     self.efficiency_metric, "input_tokens", "output_tokens", "model_calls",
+                     "tool_calls", "agent_steps", "consecutive_duplicate_tool_calls")}}
+                for run in result.runs if run.usage
+            ]
+            user += f"\nDevelopment efficiency evidence ({self.efficiency_metric}):\n"
+            user += json.dumps(evidence)
         return system, user
 
     def propose(
@@ -135,10 +152,15 @@ class VariationAgent:
         system, user = self._prompt(candidate_id, current_policy, result, history)
         last_error = None
         for attempt in range(2):
-            response = self.client.complete(system, user)
+            purpose = "proposal_retry" if attempt else "proposal"
+            try:
+                response = self.client.complete(system, user)
+            except Exception:
+                self.ledger.add(candidate_id, purpose, None, None)
+                raise
             if not isinstance(response, ModelResponse):
                 raise TypeError("ModelClient.complete must return ModelResponse")
-            self.ledger.add(candidate_id, "proposal", response.prompt_tokens, response.completion_tokens)
+            self.ledger.add(candidate_id, purpose, response.prompt_tokens, response.completion_tokens)
             try:
                 return ProposalOutcome(parse_proposal(response.text))
             except ValueError as error:

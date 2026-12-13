@@ -10,10 +10,12 @@ import shutil
 import statistics
 import sys
 import tempfile
+import time
 from contextlib import nullcontext
+from importlib.util import find_spec
 from pathlib import Path
 
-from bench.runner.executor import load_baseline_config
+from bench.runner.usage import ExecutionUsage
 from bench.tasks.procedural_continual import INITIAL, TRAINING, UNSEEN
 
 PROVIDER = "openai-codex"
@@ -31,17 +33,16 @@ def training_trials(repeats):
 
 
 def _configure(home, args):
-    from bench.tasks.procedural_promotion import PROMOTION
-
     prime = args.configuration in {"A0", "AB1", "AB2"}
+    native = args.configuration == "H0" or (args.efficiency_transfer and args.configuration == "B0")
     config = {
         "model": {"provider": PROVIDER, "default": MODEL},
         "auxiliary": {"hermes_memd_learning": {"provider": PROVIDER, "model": MODEL}},
-        "memory": {"memory_enabled": args.configuration == "H0",
-                   "user_profile_enabled": args.configuration == "H0"},
+        "memory": {"memory_enabled": native, "user_profile_enabled": native},
     }
     if prime:
-        client = Path(__file__).resolve().parents[1] / "memd" / "clients" / "python"
+        source = args.prime_source or Path(__file__).resolve().parents[1]
+        client = source / "memd" / "clients" / "python"
         shutil.copytree(client, home / "plugins" / "hermes-memd", ignore=shutil.ignore_patterns("__pycache__"))
         config["memory"]["provider"] = "hermes-memd"
         _write(home / "memd.json", {"endpoint": args.memd_endpoint, "prompt_context": True})
@@ -52,14 +53,19 @@ def _configure(home, args):
                 "refinement": "avo" if args.configuration.startswith("AB") else "none",
                 "validation_provider": PROVIDER, "validation_model": MODEL,
                 "validation_max_steps": args.max_steps, "validation_timeout": args.timeout,
-                "validation_tasks": [
-                    {**case.leaf_fixture(FAMILY, "heldout"), "repeat": repeat}
-                    for repeat in range(1, args.repeat + 1) for case in PROMOTION[FAMILY]
-                ],
             },
             "avo": {"enabled": args.configuration.startswith("AB"), "benchmark_mode": args.benchmark_mode,
                     "evaluation_repeats": args.repeat, "max_generations": args.generations},
         }
+        if not args.efficiency_transfer:
+            from bench.tasks.procedural_promotion import PROMOTION
+
+            config["learning"]["prime"]["validation_tasks"] = [
+                {**case.leaf_fixture(FAMILY, "heldout"), "repeat": repeat}
+                for repeat in range(1, args.repeat + 1) for case in PROMOTION[FAMILY]
+            ]
+        else:
+            config["learning"]["prime"].update(trigger="disabled", capture=False)
     _write(home / "config.yaml", config)  # JSON is a subset of YAML.
 
 
@@ -70,17 +76,18 @@ class Experiment:
         self.route = route
         self.policy = args.general_policy.read_text(encoding="utf-8") if args.general_policy else ""
         self.prime = args.configuration in {"A0", "AB1", "AB2"}
+        self.native = args.configuration == "H0" or (args.efficiency_transfer and args.configuration == "B0")
         self.rows = []
 
     def _agent(self, *, training):
         from run_agent import AIAgent
 
-        native = training and self.args.configuration == "H0"
+        native = training and self.native
         return AIAgent(
             provider=PROVIDER, model=MODEL, **self.route, quiet_mode=True,
             enabled_toolsets=["memory", "skills"] if native else [],
             max_iterations=self.args.max_steps, run_budget_seconds=self.args.timeout,
-            skip_context_files=True, skip_memory=not (self.prime or self.args.configuration == "H0"),
+            skip_context_files=True, skip_memory=not (self.prime or self.native),
             skip_background_review=not native, ephemeral_system_prompt=self.policy,
             save_trajectories=False, cwd=str(self.home),
         )
@@ -89,8 +96,14 @@ class Experiment:
         prompt = case.leaf_fixture(FAMILY, stage)["instructions"]
         training = stage == "training"
         agent = self._agent(training=training)
+        observer = ExecutionUsage(agent.session_id, legacy_log=True) if self.args.efficiency_transfer else None
+        if observer is not None:
+            agent.tool_start_callback = observer.tool_start
+        started = time.monotonic()
+        result = {}
         try:
-            result = agent.run_conversation(prompt)
+            with observer.capture() if observer else nullcontext():
+                result = agent.run_conversation(prompt)
             if (agent.provider, agent.model) != (PROVIDER, MODEL):
                 raise RuntimeError("experiment resolved an unexpected provider/model")
             if not result.get("completed") or result.get("failed"):
@@ -115,7 +128,7 @@ class Experiment:
                         raise RuntimeError("expected the Prime turn hook to capture exactly one experience")
                     row["experience_id"] = observed[0]["experience_id"]
                     row["label_result"] = command(f"label {row['experience_id']} {'success' if passed else 'failure'}")
-            if training:
+            if training and not self.args.efficiency_transfer:
                 # All configurations receive the same objective feedback after scoring.
                 feedback = ("The adjudicated decision is " + json.dumps(case.expected)
                             + ". Explain the transferable incident-diagnosis rule. Preserve reusable "
@@ -124,8 +137,23 @@ class Experiment:
             self.rows.append(row)
         except RuntimeError as error:
             self.rows.append({"stage": stage, "case": case.name, "repeat": repeat, "error": str(error)})
-            raise
+            if not self.args.efficiency_transfer:
+                raise
         finally:
+            if observer is not None:
+                row = self.rows[-1]
+                outcome = "error" if "error" in row else ("passed" if row["passed"] else "failed")
+                folder = self.args.out / stage / "usage"
+                folder.mkdir(parents=True, exist_ok=True)
+                _write(folder / f"{case.name}__r{repeat}.json", {
+                    **observer.summary(result.get("api_calls")),
+                    "task_id": case.name, "repeat": repeat, "split": "exploratory",
+                    "candidate_id": self.args.configuration, "candidate_hash": hashlib.sha256(
+                        self.policy.encode("utf-8")).hexdigest(),
+                    "provider": agent.provider, "requested_model": MODEL, "resolved_model": agent.model,
+                    "time_seconds": time.monotonic() - started, "outcome": outcome,
+                    "infrastructure_failure": outcome == "error", "execution_mode": "exploratory_local",
+                })
             agent.close()
             _write(self.args.out / "trials.json", self.rows)
 
@@ -169,6 +197,20 @@ class Experiment:
                 raise RuntimeError("the hermes-memd learning plugin did not load")
         if self.args.resume_active:
             self._resume_active(command)
+            return
+        if self.args.efficiency_transfer:
+            from bench.tasks.efficiency_transfer import TRANSFER
+
+            if self.prime:
+                target = self.home / "learning" / "prime.json"
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(self.args.efficiency_transfer, target)
+            else:
+                for case in TRAINING:
+                    self._case(case, "training", 1)
+            for repeat in range(1, self.args.repeat + 1):
+                for case in TRANSFER:
+                    self._case(case, "unseen", repeat)
             return
         if self.args.discrimination:
             from bench.continual_replay import guidance_audit
@@ -236,6 +278,7 @@ def main(argv=None):
     parser.add_argument("--configuration", required=True, choices=("H0", "H1", "A0", "B0", "AB1", "AB2"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--original", type=Path, help="archive of the pinned, unmodified Hermes source")
+    parser.add_argument("--prime-source", type=Path, help="checkout containing the Prime runtime and plugin")
     parser.add_argument("--general-policy", type=Path, help="accepted AVO general policy")
     parser.add_argument("--memd-endpoint", help="local daemon endpoint for Prime configurations")
     parser.add_argument("--repeat", type=int, default=3)
@@ -246,6 +289,8 @@ def main(argv=None):
     reuse = parser.add_mutually_exclusive_group()
     reuse.add_argument("--frozen-from", type=Path, help="replay the original Prime proposal from a prior live output")
     reuse.add_argument("--resume-active", type=Path, help="verify a prior live output's activation and rollback")
+    reuse.add_argument("--efficiency-transfer", type=Path,
+                       help="run non-isolated fresh cases with a frozen Prime store or a native control")
     parser.add_argument("--discrimination", action="store_true", help="evaluate fixed cases with four guidance controls")
     args = parser.parse_args(argv)
     if args.configuration in {"H0", "H1", "B0"}:
@@ -254,22 +299,34 @@ def main(argv=None):
         sys.path.insert(0, str(args.original.resolve()))
     if args.configuration in {"A0", "AB1", "AB2"} and not args.memd_endpoint:
         parser.error("Prime configurations require --memd-endpoint")
+    if args.prime_source:
+        args.prime_source = args.prime_source.resolve()
+        if not (args.prime_source / "run_agent.py").is_file() or not args.memd_endpoint:
+            parser.error("--prime-source requires an archived Prime checkout and local daemon")
+        sys.path.insert(0, str(args.prime_source))
     if args.frozen_from and args.configuration not in {"A0", "AB1"}:
         parser.error("--frozen-from is for the A0 and AB1 strategy comparison")
     if args.resume_active and args.configuration not in {"A0", "AB1"}:
         parser.error("--resume-active requires an A0 or AB1 run")
     if args.discrimination and not args.frozen_from:
         parser.error("--discrimination requires --frozen-from")
-    if (args.configuration in {"B0", "AB2"}) != bool(args.general_policy):
+    if args.efficiency_transfer and args.configuration in {"A0", "AB1", "AB2"} and not args.efficiency_transfer.is_file():
+        parser.error("Prime efficiency transfer requires a frozen prime.json")
+    if not args.efficiency_transfer and (args.configuration in {"B0", "AB2"}) != bool(args.general_policy):
         parser.error("B0 and AB2 require an accepted --general-policy")
     if min(args.repeat, args.generations, args.max_steps, args.timeout) <= 0:
         parser.error("experiment limits must be positive")
+    source = args.original.resolve() if args.configuration in {"H0", "H1", "B0"} else args.prime_source
+    runtime_files = {name: find_spec(name).origin for name in ("run_agent", "hermes_cli.runtime_provider")}
+    if source and any(not Path(file).resolve().is_relative_to(source) for file in runtime_files.values()):
+        parser.error("the requested runtime checkout did not supply every runtime module")
     args.out = args.out.resolve()
     try:
         args.out.mkdir(parents=True)
     except FileExistsError:
         parser.error("--out must be a new directory so previous evidence cannot be overwritten")
     from agent.ssl_verify import install_truststore
+    from bench.runner.executor import load_baseline_config
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     install_truststore()
@@ -283,13 +340,17 @@ def main(argv=None):
         "frozen_from": str(args.frozen_from.resolve()) if args.frozen_from else None,
         "resume_active": str(args.resume_active.resolve()) if args.resume_active else None,
         "discrimination": args.discrimination,
+        "efficiency_transfer": str(args.efficiency_transfer.resolve()) if args.efficiency_transfer else None,
+        "promotion_eligible": False if args.efficiency_transfer else None,
         "original_commit": load_baseline_config()["pinned_commit"],
+        "prime_source": str(args.prime_source) if args.prime_source else None,
+        "runtime_files": runtime_files,
         "general_policy_sha256": hashlib.sha256(args.general_policy.read_bytes()).hexdigest() if args.general_policy else None,
     })
     with tempfile.TemporaryDirectory(prefix="hermes-learning-") as profile:
         home = Path(profile)
         _configure(home, args)
-        if args.configuration in {"H0", "H1", "B0"}:
+        if args.configuration in {"H0", "H1", "B0"} or args.prime_source:
             os.environ["HERMES_HOME"] = str(home)
             scope = nullcontext()
         else:
@@ -305,6 +366,9 @@ def main(argv=None):
                 experiment.run()
         finally:
             # Windows cannot remove the temporary profile while log handlers hold its files.
+            from hermes_logging import release_profile_log_handlers
+
+            release_profile_log_handlers(home)
             logging.shutdown()
             summary = {}
             for stage in ("initial", "unseen"):

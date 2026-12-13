@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from evolve.candidate import create_seed_candidate, policy_text, read_bundle
+from evolve.acceptance import AcceptanceParams
+from evolve.efficiency import EFFICIENCY, comparable_execution, paired_efficiency
 from evolve.ledger import TokenLedger
 from evolve.lineage.store import LineageStore
 from evolve.loop import Evaluator, EvolutionLoop, LoopConfig, LoopError
@@ -61,11 +63,18 @@ def optimize_procedure(artifact: ProceduralArtifact, evaluator: Evaluator, clien
         body_validator(artifact.body)
     out.mkdir(parents=True)
     envelope = {**asdict(artifact), "benchmark_version": benchmark_version}
+    if config.acceptance.objective == EFFICIENCY:
+        envelope["acceptance"] = asdict(config.acceptance)
+        for key in ("mandatory_tasks", "exempt_tasks"):
+            envelope["acceptance"][key] = sorted(envelope["acceptance"][key])
     (out / "run.json").write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
     create_seed_candidate(out / "artifacts", artifact.body, max_bytes=config.proposal_rules.max_policy_bytes)
     lineage = out / "lineage.jsonl"
-    ledger = TokenLedger()
-    variation = VariationAgent(client, config.proposal_rules, ledger, procedure_scope=artifact.scope)
+    ledger = TokenLedger(out / "variation_usage.jsonl")
+    params = config.acceptance
+    metric = params.primary_metric if params.objective == EFFICIENCY else None
+    variation = VariationAgent(client, config.proposal_rules, ledger, procedure_scope=artifact.scope,
+                               efficiency_metric=metric)
     summary = EvolutionLoop(
         out / "artifacts", out, evaluator, variation, LineageStore(lineage), ledger, config,
         body_validator=body_validator, initial_history=history,
@@ -80,7 +89,8 @@ def optimize_procedure(artifact: ProceduralArtifact, evaluator: Evaluator, clien
     return finalist
 
 
-def check_promotion(baseline: EvaluationResult, finalist: EvaluationResult) -> bool:
+def check_promotion(baseline: EvaluationResult, finalist: EvaluationResult,
+                    params: AcceptanceParams = AcceptanceParams()) -> bool:
     """Require a full sealed comparison and strict gain over deployed guidance."""
     if any(result.split != "heldout" or not result.complete or result.partial or result.infra_runs
            for result in (baseline, finalist)):
@@ -89,4 +99,14 @@ def check_promotion(baseline: EvaluationResult, finalist: EvaluationResult) -> b
     after = {run.key: run.passed for run in finalist.runs}
     if before.keys() != after.keys():
         raise LoopError("sealed promotion ran different cases or repeats")
-    return all(after.values()) and sum(after.values()) > sum(before.values())
+    if not all(after.values()):
+        return False
+    if sum(after.values()) > sum(before.values()):
+        return True
+    if (params.objective != EFFICIENCY or baseline.repeats() < params.evaluation_repeats
+            or (baseline.settings or {}).get("execution_mode") != "isolated_docker"
+            or not comparable_execution(baseline, finalist)):
+        return False
+    efficiency = paired_efficiency(baseline, finalist, params.primary_metric)
+    return bool(efficiency and efficiency.reduction_percent > params.minimum_reduction_percent
+                and efficiency.consistently_exceeds(params.minimum_reduction_percent))

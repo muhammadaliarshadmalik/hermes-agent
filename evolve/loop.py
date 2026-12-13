@@ -19,14 +19,16 @@ Standard library only.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from evolve.acceptance import AcceptanceParams, decide, required_gain
+from evolve.efficiency import CORRECTNESS
 from evolve.candidate import (
     create_child_candidate,
     normalize_policy_text,
@@ -167,7 +169,7 @@ class EvolutionLoop:
         return f"diffs/{child_id}.patch"
 
     def _stop_reason(self, state: _State) -> str | None:
-        if self.config.stop_at_ceiling:
+        if self.config.stop_at_ceiling and self.config.acceptance.objective == CORRECTNESS:
             result = state.parent_result
             headroom = result.n_runs - result.total_passes
             if headroom < required_gain(self.config.acceptance.min_gain_tasks, result.repeats()):
@@ -259,6 +261,12 @@ class EvolutionLoop:
             result = EvaluationResult(result.runs, split=result.split, complete=False,
                                       source=result.source, partial=result.partial)
         decision = decide(state.parent_result, result, self.config.acceptance)
+        if self.config.acceptance.objective != CORRECTNESS:
+            folder = self.state_dir / "decisions"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{child_id}.json").write_text(
+                json.dumps(asdict(decision), indent=2) + "\n", encoding="utf-8"
+            )
         self._emit(
             evaluated_record(
                 child_id, state.parent_id, artifact_hash, text_hash, diff_ref, result, decision,
